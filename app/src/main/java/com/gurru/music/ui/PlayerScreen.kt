@@ -2,6 +2,7 @@ package com.gurru.music.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +23,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -30,6 +34,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
@@ -55,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,11 +73,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -82,6 +90,8 @@ import com.gurru.music.player.RepeatMode
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
+import com.gurru.music.ui.theme.gurruPillBrush
+import kotlin.math.roundToInt
 
 /* Reproductor: portada grande, título, artista, álbum, barra de
    progreso con seek, controles (anterior, play/pausa, siguiente,
@@ -92,6 +102,7 @@ import com.gurru.music.ui.theme.LocalGurruTheme
 fun PlayerScreen(
     viewModel: PlayerViewModel,
     downloadsViewModel: DownloadsViewModel? = null,
+    onGoToAlbum: ((Track) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
@@ -108,6 +119,7 @@ fun PlayerScreen(
 
     val lyricsData by viewModel.lyricsData.collectAsState()
     val loadingLyrics by viewModel.loadingLyrics.collectAsState()
+    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsState()
     var showLyrics by remember { mutableStateOf(false) }
 
     /* Descarga de la canción que suena (solo online): se observa la lista
@@ -146,15 +158,31 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(GurruBackground)
+            .statusBarsPadding()
             .padding(horizontal = 20.dp)
     ) {
+        if (queueExpanded) {
+            QueueMiniPlayerHeader(
+                track = track,
+                isPlaying = isPlaying,
+                progress = progress,
+                onTogglePlay = { viewModel.togglePlay() },
+                onPrev = { viewModel.prev() },
+                onNext = { viewModel.next() },
+                onCollapse = { queueExpanded = false }
+            )
+        } else {
         /* Con la cola oculta el reproductor llena toda la pantalla: la
            portada crece a todo lo ancho y los espacios arriba y abajo
            centran la portada y los controles, para que no queden
            pegados arriba con el hueco en medio. */
-        if (!queueExpanded) {
-            Spacer(modifier = Modifier.weight(0.9f))
-        }
+        Spacer(modifier = Modifier.weight(0.9f))
+        var dragOffsetX by remember(track?.id) { mutableFloatStateOf(0f) }
+        val animatedDragX by animateFloatAsState(
+            targetValue = dragOffsetX,
+            animationSpec = tween(durationMillis = 120),
+            label = "swipe_offset"
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -163,19 +191,21 @@ fun PlayerScreen(
             contentAlignment = Alignment.Center
         ) {
             val viewModifier = Modifier
-                .then(
-                    if (queueExpanded) Modifier.size(240.dp)
-                    else Modifier.fillMaxWidth().padding(horizontal = 8.dp).aspectRatio(1f)
-                )
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .aspectRatio(1f)
 
             if (showLyrics) {
                 LyricsView(
-                    lyrics     = lyricsData,
-                    loading    = loadingLyrics,
-                    positionMs = positionMs,
-                    onSeek     = { viewModel.seekTo(it) },
-                    onRetry    = { viewModel.loadLyricsForCurrentTrack() },
-                    modifier   = viewModifier
+                    lyrics        = lyricsData,
+                    loading       = loadingLyrics,
+                    positionMs    = positionMs,
+                    offsetMs      = lyricsOffsetMs,
+                    onAdjustOffset = { viewModel.adjustLyricsOffset(it) },
+                    onResetOffset  = { viewModel.resetLyricsOffset() },
+                    onSeek        = { viewModel.seekTo(it) },
+                    onRetry       = { viewModel.loadLyricsForCurrentTrack() },
+                    modifier      = viewModifier
                 )
             } else {
                 AnimatedContent(
@@ -186,6 +216,22 @@ fun PlayerScreen(
                     },
                     label = "portada",
                     modifier = viewModifier
+                        .offset { IntOffset(animatedDragX.roundToInt(), 0) }
+                        .pointerInput(track?.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        dragOffsetX < -80f -> viewModel.next()
+                                        dragOffsetX > 80f -> viewModel.prev()
+                                    }
+                                    dragOffsetX = 0f
+                                },
+                                onDragCancel = { dragOffsetX = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-220f, 220f)
+                                }
+                            )
+                        }
                 ) { _ ->
                     AsyncImage(
                         model = track?.artUri ?: R.drawable.logo,
@@ -203,9 +249,7 @@ fun PlayerScreen(
             }
         }
 
-        if (!queueExpanded) {
-            Spacer(modifier = Modifier.weight(0.7f))
-        }
+        Spacer(modifier = Modifier.weight(0.7f))
 
         Text(
             text = track?.artist ?: "Sin música todavía",
@@ -476,6 +520,33 @@ fun PlayerScreen(
                     }
                 }
             }
+            // Botón Ir al álbum: visible en Biblioteca y YouTube solo cuando hay álbum disponible
+            val currentTrack = track
+            if (currentTrack != null && currentTrack.album.isNotBlank() && onGoToAlbum != null) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(GurruRowBackground)
+                        .clickable { onGoToAlbum(currentTrack) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Album,
+                        contentDescription = "Ir al álbum",
+                        tint = theme.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Álbum",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
         }
         // Fuente de la letra, chica y centrada bajo los botones
         if (showLyrics && lyricsData != null) {
@@ -561,8 +632,7 @@ fun PlayerScreen(
             }
         }
 
-        if (!queueExpanded) {
-            Spacer(modifier = Modifier.weight(0.25f))
+        Spacer(modifier = Modifier.weight(0.25f))
         }
         Row(
             modifier = Modifier
@@ -663,6 +733,112 @@ private fun QueueRow(track: Track, number: Int, playing: Boolean, onClick: () ->
     }
 }
 
+// ── Mini reproductor arriba al maximizar "A continuación" ─────────────────────
+
+@Composable
+private fun QueueMiniPlayerHeader(
+    track: Track?,
+    isPlaying: Boolean,
+    progress: Float,
+    onTogglePlay: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onCollapse: () -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(gurruPillBrush())
+            .border(1.dp, theme.softBlue.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .clickable { onCollapse() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = track?.artUri ?: R.drawable.logo,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                placeholder = painterResource(R.drawable.logo),
+                error = painterResource(R.drawable.logo),
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(GurruRowBackground)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp)
+            ) {
+                Text(
+                    text = track?.title ?: "Sin música",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track?.artist ?: "",
+                    fontSize = 12.sp,
+                    color = theme.soft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onPrev, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.SkipPrevious,
+                    contentDescription = "Anterior",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            IconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(theme.accent, CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pausar" else "Reproducir",
+                    tint = GurruBackground,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.SkipNext,
+                    contentDescription = "Siguiente",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(theme.soft.copy(alpha = 0.2f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(theme.accent)
+            )
+        }
+    }
+}
+
 // ── Vista de Letras (Sincronizada / Karaoke y Tap-to-Seek) ────────────────────
 
 @Composable
@@ -670,6 +846,9 @@ private fun LyricsView(
     lyrics: LyricsData?,
     loading: Boolean,
     positionMs: Long,
+    offsetMs: Long,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
     onSeek: (Long) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
@@ -733,10 +912,11 @@ private fun LyricsView(
                 }
             }
             else -> {
-                // Cálculo de la línea activa en base al tiempo actual
-                val activeIndex = remember(positionMs, lyrics) {
+                // Cálculo de la línea activa aplicando el desfase guardado por canción
+                val effectivePosMs = (positionMs + offsetMs).coerceAtLeast(0L)
+                val activeIndex = remember(effectivePosMs, lyrics) {
                     if (lyrics.isSynced) {
-                        lyrics.lines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+                        lyrics.lines.indexOfLast { it.timeMs <= effectivePosMs }.coerceAtLeast(0)
                     } else -1
                 }
 
@@ -751,15 +931,48 @@ private fun LyricsView(
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (lyrics.isSynced) {
-                        Text(
-                            text = "Toca cualquier línea para saltar a ese momento",
-                            fontSize = 11.sp,
-                            color = theme.soft.copy(alpha = 0.7f),
-                            textAlign = TextAlign.Center,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                        )
+                                .padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(theme.accent.copy(alpha = 0.16f))
+                                    .clickable { onAdjustOffset(-500L) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("-0.5s", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = theme.accent)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val sec = offsetMs / 1000.0
+                            val label = if (offsetMs == 0L) "Tiempo: 0.0s"
+                            else if (offsetMs > 0L) "Tiempo: +%.1fs".format(sec)
+                            else "Tiempo: %.1fs".format(sec)
+                            Text(
+                                text = label,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = theme.soft,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onResetOffset() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(theme.accent.copy(alpha = 0.16f))
+                                    .clickable { onAdjustOffset(500L) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("+0.5s", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = theme.accent)
+                            }
+                        }
                     }
 
                     LazyColumn(
@@ -773,7 +986,7 @@ private fun LyricsView(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = line.timeMs >= 0) {
-                                        onSeek(line.timeMs)
+                                        onSeek((line.timeMs - offsetMs).coerceAtLeast(0L))
                                     }
                                     .padding(vertical = if (isActive) 10.dp else 5.dp)
                             ) {

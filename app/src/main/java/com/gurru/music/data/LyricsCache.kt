@@ -20,21 +20,60 @@ object LyricsCache {
         lyricsDir = File(context.applicationContext.filesDir, "lyrics").apply { mkdirs() }
     }
 
-    /* Clave estable para una canción: MD5 de "artista|título" en
-       minúsculas. Así el nombre del archivo nunca tiene caracteres
-       raros y dos canciones distintas no chocan. */
+    @androidx.annotation.VisibleForTesting
+    internal fun initForTesting(dir: File) {
+        dir.mkdirs()
+        lyricsDir = dir
+    }
+
+    fun formatAsLrc(lyrics: LyricsData): String {
+        val sb = StringBuilder()
+        if (lyrics.title.isNotBlank()) sb.append("[ti:${lyrics.title}]\n")
+        if (lyrics.artist.isNotBlank()) sb.append("[ar:${lyrics.artist}]\n")
+        for (line in lyrics.lines) {
+            if (lyrics.isSynced && line.timeMs >= 0L) {
+                val totalSec = line.timeMs / 1000L
+                val min = totalSec / 60L
+                val sec = totalSec % 60L
+                val cs = (line.timeMs % 1000L) / 10L
+                sb.append("[%02d:%02d.%02d]%s\n".format(min, sec, cs, line.text))
+            } else {
+                sb.append(line.text).append('\n')
+            }
+        }
+        return sb.toString()
+    }
+
+    /* Clave estable normalizada para una canción: MD5 de "artista|título"
+       normalizados (sin acentos/mayúsculas/signos) para evitar duplicados. */
     fun keyFor(artist: String, title: String): String {
+        val normArtist = normalizeForMatch(artist).ifBlank { artist.lowercase().trim() }
+        val normTitle = normalizeForMatch(title).ifBlank { title.lowercase().trim() }
+        val raw = "$normArtist|$normTitle"
+        val md = MessageDigest.getInstance("MD5")
+        val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun legacyKeyFor(artist: String, title: String): String {
         val raw = "${artist.lowercase().trim()}|${title.lowercase().trim()}"
         val md = MessageDigest.getInstance("MD5")
         val bytes = md.digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private fun findLyricsFile(dir: File, artist: String, title: String): File? {
+        val primary = File(dir, "${keyFor(artist, title)}.json")
+        if (primary.exists()) return primary
+        val legacy = File(dir, "${legacyKeyFor(artist, title)}.json")
+        if (legacy.exists()) return legacy
+        return null
+    }
+
     fun get(artist: String, title: String): LyricsData? {
         val dir = lyricsDir ?: return null
         return try {
-            val file = File(dir, "${keyFor(artist, title)}.json")
-            if (!file.exists()) return null
+            val file = findLyricsFile(dir, artist, title) ?: return null
             val obj = JSONObject(file.readText(Charsets.UTF_8))
             val lines = mutableListOf<LyricLine>()
             val arr = obj.optJSONArray("lines") ?: JSONArray()
@@ -55,8 +94,8 @@ object LyricsCache {
         }
     }
 
-    /* Guarda la letra indexada por el artista y título de la pista
-       (los mismos que usa get), para que siempre se encuentre. */
+    /* Guarda la letra indexada por el artista y título normalizados.
+       Si ya existe un archivo previo, lo actualiza sin crear duplicados. */
     fun save(artist: String, title: String, lyrics: LyricsData) {
         val dir = lyricsDir ?: return
         try {
@@ -74,15 +113,45 @@ object LyricsCache {
                 }
                 put("lines", arr)
             }
-            val file = File(dir, "${keyFor(artist, title)}.json")
+            val primaryKey = keyFor(artist, title)
+            val file = File(dir, "$primaryKey.json")
             file.writeText(obj.toString(), Charsets.UTF_8)
+            // Eliminar archivo legacy si tenía otra clave para no duplicar en count()
+            val legacyKey = legacyKeyFor(artist, title)
+            if (legacyKey != primaryKey) {
+                File(dir, "$legacyKey.json").takeIf { it.exists() }?.delete()
+            }
         } catch (_: Exception) {
         }
     }
 
     fun has(artist: String, title: String): Boolean {
         val dir = lyricsDir ?: return false
-        return File(dir, "${keyFor(artist, title)}.json").exists()
+        return findLyricsFile(dir, artist, title) != null
+    }
+
+    fun getOffsetMs(artist: String, title: String): Long {
+        val dir = lyricsDir ?: return 0L
+        return try {
+            val file = File(dir, "${keyFor(artist, title)}.offset")
+            if (!file.exists()) return 0L
+            file.readText(Charsets.UTF_8).trim().toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    fun saveOffsetMs(artist: String, title: String, offsetMs: Long) {
+        val dir = lyricsDir ?: return
+        try {
+            val file = File(dir, "${keyFor(artist, title)}.offset")
+            if (offsetMs == 0L) {
+                if (file.exists()) file.delete()
+            } else {
+                file.writeText(offsetMs.toString(), Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun count(): Int {

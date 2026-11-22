@@ -7,7 +7,8 @@ data class YoutubeSearchResult(
     val title: String,
     val artist: String,     // artista real: de metadatos, no el canal
     val durationSec: Double,
-    val thumbnailUrl: String?
+    val thumbnailUrl: String?,
+    val album: String = ""
 ) {
     /* Convierte este resultado en un Track reproducible, una vez que ya
        tenemos la URL del stream (obtenida por YoutubeRepository). */
@@ -15,7 +16,7 @@ data class YoutubeSearchResult(
         id          = "youtube-$videoId",
         title       = title,
         artist      = artist,
-        album       = "",
+        album       = album,
         durationSec = durationSec,
         artUri      = thumbnailUrl,
         audioUri    = streamUrl,

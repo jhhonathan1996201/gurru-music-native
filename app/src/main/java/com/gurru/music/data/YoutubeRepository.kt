@@ -369,13 +369,38 @@ object YoutubeRepository {
         val title = extractTextFromFlexColumn(item, 0) ?: return null
         val (artist, durationSec) = extractArtistAndDuration(item)
         val thumbUrl = extractThumbnailUrl(item)
+        val album = extractAlbumName(item)
         return YoutubeSearchResult(
             videoId = videoId,
             title = title,
             artist = if (artist.isBlank() || artist == "Desconocido") defaultArtist else artist,
             durationSec = durationSec,
-            thumbnailUrl = thumbUrl
+            thumbnailUrl = thumbUrl,
+            album = album
         )
+    }
+
+    private fun extractAlbumName(item: JSONObject): String {
+        val cols = item.optJSONArray("flexColumns") ?: return ""
+        for (i in 1 until cols.length()) {
+            val runs = cols.getJSONObject(i)
+                .optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+                ?.optJSONArray("runs") ?: continue
+            for (j in 0 until runs.length()) {
+                val r = runs.getJSONObject(j)
+                val pageType = r.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optJSONObject("browseEndpointContextSupportedConfigs")
+                    ?.optJSONObject("browseEndpointContextMusicConfig")
+                    ?.optString("pageType")
+                if (pageType == "MUSIC_PAGE_TYPE_ALBUM") {
+                    val name = r.optString("text").trim()
+                    if (name.isNotBlank()) return name
+                }
+            }
+        }
+        return ""
     }
 
     private fun executeMusicSearch(query: String, withSongsFilter: Boolean): List<YoutubeSearchResult> {
@@ -447,8 +472,9 @@ object YoutubeRepository {
                     // 3. Artista real y Duración (flexColumns[1])
                     val (artist, durationSec) = extractArtistAndDuration(item)
 
-                    // 4. Portada en alta resolución
+                    // 4. Portada en alta resolución y álbum si viene en metadatos
                     val thumbUrl = extractThumbnailUrl(item)
+                    val albumName = extractAlbumName(item)
 
                     results.add(
                         YoutubeSearchResult(
@@ -456,7 +482,8 @@ object YoutubeRepository {
                             title = title,
                             artist = artist,
                             durationSec = durationSec,
-                            thumbnailUrl = thumbUrl
+                            thumbnailUrl = thumbUrl,
+                            album = albumName
                         )
                     )
                 }

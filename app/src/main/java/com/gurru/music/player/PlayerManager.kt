@@ -3,17 +3,21 @@ package com.gurru.music.player
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.annotation.VisibleForTesting
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeRepository
-import com.gurru.music.data.normalizeForMatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +30,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -34,15 +39,10 @@ enum class RepeatMode { OFF, ALL, ONE }
 
 /* Dueño único de los ExoPlayer. Lo comparten la interfaz (PlayerViewModel)
    y el servicio en segundo plano (MusicService), así la música sigue
-   sonando al salir de la app o apagar la pantalla. La cola es la lista
-   visible actual en el orden mostrado: al tocar una canción suena desde
-   ahí y al terminar avanza sola a la siguiente.
-   El reproductor carga UNA sola canción a la vez (no la lista completa
-   como playlist): así el avance al terminar lo decide siempre este
-   manager (aleatorio, repetir todo, repetir una) en vez de que
-   ExoPlayer avance solo en orden e ignore el aleatorio y el repetir
-   una. Cada canción que termina llega a STATE_ENDED y onTrackEnded()
-   elige la siguiente.
+   sonando al salir de la app o apagar la pantalla. La cola de
+   reproducción se gestiona en ShuffleQueueManager y ExoPlayer carga
+   UNA sola canción a la vez para respetar el orden activo (incluyendo
+   lista aleatoria consistente) y los modos de repetición.
    Auto-DJ Fase 1 (mezclas de usuario, solo locales): hay DOS
    reproductores. En una mezcla, cuando falta el crossfade para que
    termine la canción, el segundo reproductor ya arranca la siguiente
@@ -54,10 +54,19 @@ enum class RepeatMode { OFF, ALL, ONE }
    (velocidad con pitch en 1.0: Sonic estira el tiempo sin cambiar
    el tono) y se aplica a los dos para que el que entra ya venga al
    tempo. */
+@OptIn(UnstableApi::class)
 object PlayerManager {
 
     private lateinit var appContext: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var pollingJob: Job? = null
+    private var ownsPlayer = false
+
+    private val queueLock = Any()
+    private val queueManager = ShuffleQueueManager()
+    private var loadGeneration = 0L
+
+    internal var metadataHintListener: ((MediaMetadata) -> Unit)? = null
 
     lateinit var player: ExoPlayer
         private set
@@ -71,6 +80,10 @@ object PlayerManager {
 
     private val standbyPlayer: ExoPlayer
         get() = if (activePlayer === player) crossfadePlayer else player
+
+    /* Escuchas por reproductor (se quitan en tearDownInternal). */
+    private var playerListener: Player.Listener? = null
+    private var crossfadeListener: Player.Listener? = null
 
     private val _queue = MutableStateFlow<List<Track>>(emptyList())
     val queue: StateFlow<List<Track>> = _queue.asStateFlow()
@@ -120,16 +133,49 @@ object PlayerManager {
        el crossfade también llega a ENDED y no debe avanzar la cola. */
     private fun makeListener(forPlayer: ExoPlayer) = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_ENDED && forPlayer === activePlayer) onTrackEnded()
+            when (state) {
+                Player.STATE_READY -> {
+                    if (forPlayer !== activePlayer) return
+                    val currentId = _currentTrack.value?.id
+                    if (currentId != null && forPlayer.currentMediaItem?.mediaId == currentId) {
+                        val d = forPlayer.duration
+                        if (d != C.TIME_UNSET && d > 0L) {
+                            _durationMs.value = d
+                            syncCurrentMediaItemDuration(forPlayer, d)
+                        }
+                    }
+                }
+                Player.STATE_ENDED -> {
+                    if (forPlayer === activePlayer) onTrackEnded()
+                }
+            }
         }
 
         override fun onIsPlayingChanged(playing: Boolean) {
-            if (forPlayer === activePlayer) _isPlaying.value = playing
+            if (forPlayer !== activePlayer) return
+            _isPlaying.value = playing
+            val currentId = _currentTrack.value?.id
+            if (currentId != null && forPlayer.currentMediaItem?.mediaId == currentId) {
+                _positionMs.value = forPlayer.currentPosition.coerceAtLeast(0L)
+                val d = forPlayer.duration
+                if (d != C.TIME_UNSET && d > 0L) {
+                    _durationMs.value = d
+                }
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            if (forPlayer !== activePlayer) return
+            _positionMs.value = forPlayer.currentPosition.coerceAtLeast(0L)
         }
     }
 
     fun init(context: Context) {
-        if (::appContext.isInitialized) return
+        if (::appContext.isInitialized && ::player.isInitialized) return
         appContext = context.applicationContext
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -146,35 +192,133 @@ object PlayerManager {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         activePlayer = player
-        player.addListener(makeListener(player))
-        crossfadePlayer.addListener(makeListener(crossfadePlayer))
+        ownsPlayer = true
+        playerListener = makeListener(player)
+        crossfadeListener = makeListener(crossfadePlayer)
+        player.addListener(playerListener!!)
+        crossfadePlayer.addListener(crossfadeListener!!)
+        startPolling()
+    }
+
+    @VisibleForTesting
+    internal fun initForTesting(
+        context: Context,
+        testPlayer: ExoPlayer,
+        startPolling: Boolean = true
+    ) {
+        tearDownInternal()
+        appContext = context.applicationContext
+        player = testPlayer
+        activePlayer = testPlayer
+        ownsPlayer = false
+        playerListener = makeListener(player)
+        player.addListener(playerListener!!)
+        if (startPolling) {
+            startPolling()
+        }
+    }
+
+    @VisibleForTesting
+    internal fun resetForTesting() {
+        tearDownInternal()
+    }
+
+    private fun tearDownInternal() {
+        pollingJob?.cancel()
+        pollingJob = null
+        ++loadGeneration
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        crossfadeInProgress = false
+        fadingOutPlayer = null
+        _mixMode.value = false
+        _tempo.value = 1.0f
+        if (::player.isInitialized) {
+            try {
+                playerListener?.let { player.removeListener(it) }
+                if (ownsPlayer) {
+                    player.release()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (::crossfadePlayer.isInitialized) {
+            try {
+                crossfadeListener?.let { crossfadePlayer.removeListener(it) }
+                if (ownsPlayer) {
+                    crossfadePlayer.release()
+                }
+            } catch (_: Exception) {
+            }
+        }
+        playerListener = null
+        crossfadeListener = null
+        ownsPlayer = false
+        synchronized(queueLock) {
+            queueManager.clear()
+            syncQueueStateLocked()
+        }
+        _currentTrack.value = null
+        _isPlaying.value = false
+        _positionMs.value = 0L
+        _durationMs.value = 0L
+        serviceStarted = false
+        metadataHintListener = null
+    }
+
+    private fun startPolling() {
+        pollingJob?.cancel()
         /* La posición no llega sola: se lee cada medio segundo mientras
-           suena, para mover la barra de progreso. Si leerla fallara por
-           algo, no debe cerrar la app: se ignora y se sigue. En una
-           mezcla, aquí también se revisa si ya toca el crossfade. */
-        scope.launch {
+           suena, para mover la barra de progreso. En una mezcla, aquí
+           también se revisa si ya toca el crossfade. */
+        pollingJob = scope.launch {
             while (isActive) {
                 try {
-                    if (::player.isInitialized && activePlayer.isPlaying) {
-                        _positionMs.value = activePlayer.currentPosition.coerceAtLeast(0L)
-                        val d = activePlayer.duration
-                        if (d != C.TIME_UNSET) _durationMs.value = d.coerceAtLeast(0L)
+                    if (::activePlayer.isInitialized && activePlayer.isPlaying) {
+                        val currentId = _currentTrack.value?.id
+                        if (currentId != null && activePlayer.currentMediaItem?.mediaId == currentId) {
+                            _positionMs.value = activePlayer.currentPosition.coerceAtLeast(0L)
+                            val d = activePlayer.duration
+                            if (d != C.TIME_UNSET && d > 0L) {
+                                _durationMs.value = d
+                            }
+                        }
                         maybeStartCrossfade()
                     }
                 } catch (_: Exception) {
                 }
-                delay(500)
+                delay(250)
             }
         }
     }
 
-    /* Reproduce la lista desde la posición indicada (modo normal, sin
-       crossfade: si venía sonando una mezcla, se sale de ella). */
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            scope.launch(Dispatchers.Main.immediate) {
+                block()
+            }
+        }
+    }
+
+    private fun syncQueueStateLocked() {
+        _queue.value = queueManager.activeQueue
+        _currentIndex.value = queueManager.currentIndex
+        _shuffle.value = queueManager.shuffle
+        _repeatMode.value = queueManager.repeatMode
+    }
+
+    /* Reproduce la lista desde la posición indicada. */
     fun playQueue(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
         exitMixMode()
-        _queue.value = tracks
-        loadAt(index)
+        val startIdx = synchronized(queueLock) {
+            queueManager.setQueue(tracks, index)
+            syncQueueStateLocked()
+            queueManager.currentIndex
+        }
+        runOnMain { loadAt(startIdx) }
     }
 
     /* Reproduce una mezcla creada por el usuario con crossfade y tempo
@@ -182,10 +326,17 @@ object PlayerManager {
     fun playUserMix(tracks: List<Track>, crossfadeSec: Int) {
         if (tracks.isEmpty()) return
         exitMixMode()
+        synchronized(queueLock) {
+            if (queueManager.shuffle) queueManager.toggleShuffle()
+        }
         _mixMode.value = true
         _crossfadeSec.value = crossfadeSec.coerceIn(3, 15)
-        _queue.value = tracks
-        loadAt(0)
+        val startIdx = synchronized(queueLock) {
+            queueManager.setQueue(tracks, 0)
+            syncQueueStateLocked()
+            queueManager.currentIndex
+        }
+        runOnMain { loadAt(startIdx) }
     }
 
     /* Tempo del DJ (0.80–1.20): acelera o frena sin cambiar el tono
@@ -196,7 +347,7 @@ object PlayerManager {
         _tempo.value = s
         val params = PlaybackParameters(s, 1.0f)
         try {
-            player.setPlaybackParameters(params)
+            if (::player.isInitialized) player.setPlaybackParameters(params)
         } catch (_: Exception) {
         }
         try {
@@ -205,55 +356,12 @@ object PlayerManager {
         }
     }
 
-    /* Salta a una canción de la cola actual (desde la cola "A
-       continuación" o desde los botones anterior/siguiente). */
-    fun playAt(index: Int) {
-        if (index !in _queue.value.indices) return
-        loadAt(index)
-    }
-
-    private val queueLock = Any()
-
-    /* Agrega canciones al final de la cola actual sin interrumpir la
-       reproducción y evitando duplicados por ID, youtubeId o título+artista. */
-    fun appendToQueue(tracks: List<Track>) {
-        if (tracks.isEmpty()) return
-        synchronized(queueLock) {
-            val current = _queue.value
-            val existingIds = current.mapTo(HashSet()) { it.id }
-            val existingYtIds = current.mapNotNullTo(HashSet()) { it.youtubeId }
-            val existingTitles = current.mapTo(HashSet()) {
-                "${normalizeForMatch(it.artist)}|${normalizeForMatch(it.title)}"
-            }
-
-            val unique = tracks.filter { t ->
-                val key = "${normalizeForMatch(t.artist)}|${normalizeForMatch(t.title)}"
-                t.id !in existingIds &&
-                    (t.youtubeId == null || t.youtubeId !in existingYtIds) &&
-                    key !in existingTitles
-            }
-            if (unique.isNotEmpty()) {
-                _queue.value = current + unique
-            }
-        }
-    }
-
-    /* El índice que sigue en la cola, respetando aleatorio y repetir.
-       null = no hay siguiente (fin de la cola sin repetir todo). */
+    /* El índice que sigue en la cola, respetando repetir todo.
+       null = no hay siguiente (fin de la cola sin repetir todo). En una
+       mezcla el orden es el de la mezcla (el aleatorio se apaga al entrar). */
     private fun computeNextIndex(): Int? {
-        val q = _queue.value
-        if (q.isEmpty()) return null
-        val cur = _currentIndex.value
-        if (_shuffle.value && q.size > 1) {
-            var next = cur
-            while (next == cur) next = (0 until q.size).random()
-            return next
-        }
-        val next = cur + 1
-        return when {
-            next < q.size -> next
-            _repeatMode.value == RepeatMode.ALL -> 0
-            else -> null
+        return synchronized(queueLock) {
+            queueManager.nextIndex(autoAdvance = false)
         }
     }
 
@@ -263,6 +371,7 @@ object PlayerManager {
        más corta que el crossfade. */
     private fun maybeStartCrossfade() {
         if (!_mixMode.value || crossfadeInProgress) return
+        if (!::crossfadePlayer.isInitialized || !::activePlayer.isInitialized) return
         if (_repeatMode.value == RepeatMode.ONE) return
         val dur = _durationMs.value
         val crossMs = _crossfadeSec.value * 1000L
@@ -358,13 +467,18 @@ object PlayerManager {
         val wasMix = _mixMode.value
         _mixMode.value = false
         try {
-            crossfadePlayer.stop()
-            crossfadePlayer.clearMediaItems()
-            crossfadePlayer.volume = 1f
-            player.volume = 1f
+            if (::crossfadePlayer.isInitialized) {
+                crossfadePlayer.stop()
+                crossfadePlayer.clearMediaItems()
+                crossfadePlayer.volume = 1f
+            }
         } catch (_: Exception) {
         }
-        if (activePlayer !== player) {
+        try {
+            if (::player.isInitialized) player.volume = 1f
+        } catch (_: Exception) {
+        }
+        if (::player.isInitialized && ::activePlayer.isInitialized && activePlayer !== player) {
             activePlayer = player
             onActivePlayerChanged?.invoke(player)
         }
@@ -372,69 +486,122 @@ object PlayerManager {
             _tempo.value = 1.0f
             val normal = PlaybackParameters(1.0f, 1.0f)
             try {
-                player.setPlaybackParameters(normal)
+                if (::player.isInitialized) player.setPlaybackParameters(normal)
             } catch (_: Exception) {
             }
             try {
-                crossfadePlayer.setPlaybackParameters(normal)
+                if (::crossfadePlayer.isInitialized) crossfadePlayer.setPlaybackParameters(normal)
             } catch (_: Exception) {
             }
         }
     }
 
-    /* Carga UNA sola canción en el reproductor principal y la pone a
-       sonar. Si es una canción de YouTube que todavía no tiene resuelta
-       su URL de audio (proviene de un álbum o cola), obtiene la URL de
-       stream de forma asíncrona antes de preparar ExoPlayer. */
+    /* Salta a una canción de la cola actual (desde la cola "A
+       continuación" o desde los botones anterior/siguiente). */
+    fun playAt(index: Int) {
+        val target = synchronized(queueLock) {
+            val played = queueManager.playAt(index)
+            if (played != null) {
+                syncQueueStateLocked()
+                queueManager.currentIndex
+            } else {
+                -1
+            }
+        }
+        if (target >= 0) {
+            runOnMain { loadAt(target) }
+        }
+    }
+
+    /* Agrega canciones al final de la cola actual sin interrumpir la
+       reproducción y evitando duplicados por ID, youtubeId o título+artista. */
+    fun appendToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        synchronized(queueLock) {
+            if (queueManager.appendUnique(tracks)) {
+                syncQueueStateLocked()
+            }
+        }
+    }
+
+    /* Carga UNA sola canción en el reproductor y la pone a sonar.
+       Si es una canción de YouTube que todavía no tiene resuelta su URL de audio (proviene de un álbum o cola),
+       obtiene la URL de stream de forma asíncrona antes de preparar ExoPlayer. */
     private fun loadAt(index: Int) {
-        val q = _queue.value
-        if (index !in q.indices) return
-        val track = q[index]
+        val track = synchronized(queueLock) {
+            queueManager.activeQueue.getOrNull(index)
+        } ?: return
         cancelCrossfade()
 
+        val gen = ++loadGeneration
+        val initialDurationMs = (track.durationSec * 1000.0).toLong().coerceAtLeast(0L)
         _currentIndex.value = index
         _currentTrack.value = track
-        _durationMs.value = (track.durationSec * 1000).toLong()
+        _durationMs.value = initialDurationMs
         _positionMs.value = 0L
 
         if (track.origin == TrackOrigin.YOUTUBE && track.audioUri.isBlank() && track.youtubeId != null) {
+            if (::activePlayer.isInitialized) {
+                activePlayer.pause()
+            }
+            metadataHintListener?.invoke(track.toMediaMetadata(initialDurationMs))
             scope.launch {
                 try {
                     val streamUrl = withContext(Dispatchers.IO) {
                         YoutubeRepository.getStreamUrl(track.youtubeId)
                     }
-                    val updated = track.copy(audioUri = streamUrl)
-                    val newQueue = _queue.value.toMutableList()
-                    if (index in newQueue.indices) {
-                        newQueue[index] = updated
-                        _queue.value = newQueue
+                    if (loadGeneration != gen) return@launch
+                    val updated = synchronized(queueLock) {
+                        queueManager.updateTrackAudioUri(track.id, streamUrl)
+                        syncQueueStateLocked()
+                        queueManager.activeQueue.getOrNull(index)
+                            ?.takeIf { it.id == track.id }
+                            ?: track.copy(audioUri = streamUrl)
                     }
-                    if (_currentIndex.value == index) {
+                    if (_currentIndex.value == index && _currentTrack.value?.id == track.id) {
                         _currentTrack.value = updated
-                        activePlayer.setMediaItem(updated.toMediaItem())
-                        activePlayer.prepare()
-                        startServiceIfNeeded()
-                        activePlayer.play()
+                        if (::activePlayer.isInitialized) {
+                            activePlayer.setMediaItem(updated.toMediaItem())
+                            activePlayer.prepare()
+                            startServiceIfNeeded()
+                            activePlayer.play()
+                        }
                     }
-                    val nextTrack = _queue.value.getOrNull(index + 1)
+                    val nextTrack = synchronized(queueLock) {
+                        queueManager.nextIndex(autoAdvance = false)
+                            ?.let { queueManager.activeQueue.getOrNull(it) }
+                    }
                     if (nextTrack?.origin == TrackOrigin.YOUTUBE && nextTrack.youtubeId != null) {
                         launch(Dispatchers.IO) {
                             try { YoutubeRepository.prefetch(nextTrack.youtubeId) } catch (_: Exception) {}
                         }
                     }
-                } catch (e: Exception) {
-                    next()
+                } catch (_: Exception) {
+                    if (loadGeneration != gen) return@launch
+                    val nextIdx = synchronized(queueLock) {
+                        queueManager.nextIndex(autoAdvance = false)
+                    }
+                    if (nextIdx != null && nextIdx != index) {
+                        playAt(nextIdx)
+                    } else if (::activePlayer.isInitialized) {
+                        activePlayer.pause()
+                    }
                 }
             }
             return
         }
 
-        activePlayer.setMediaItem(track.toMediaItem())
-        activePlayer.prepare()
-        startServiceIfNeeded()
-        activePlayer.play()
+        if (::activePlayer.isInitialized) {
+            activePlayer.setMediaItem(track.toMediaItem())
+            activePlayer.prepare()
+            startServiceIfNeeded()
+            activePlayer.play()
+        }
 
-        val nextTrack = q.getOrNull(index + 1)
+        val nextTrack = synchronized(queueLock) {
+            queueManager.nextIndex(autoAdvance = false)
+                ?.let { queueManager.activeQueue.getOrNull(it) }
+        }
         if (nextTrack?.origin == TrackOrigin.YOUTUBE && nextTrack.youtubeId != null) {
             scope.launch(Dispatchers.IO) {
                 try { YoutubeRepository.prefetch(nextTrack.youtubeId) } catch (_: Exception) {}
@@ -442,19 +609,29 @@ object PlayerManager {
         }
     }
 
-    fun togglePlay() {
-        if (_queue.value.isEmpty()) return
-        if (activePlayer.isPlaying) {
-            activePlayer.pause()
-            /* Si se pausa en pleno crossfade, el que está saliendo
-               también se pausa para que no siga sonando solo. */
-            fadingOutPlayer?.let { try { it.pause() } catch (_: Exception) { } }
-        } else {
-            /* Al terminar la última canción el reproductor queda en
-               estado ENDED y play() solo no lo reinicia: hay que
-               volver al inicio primero. */
+    private fun syncCurrentMediaItemDuration(forPlayer: ExoPlayer, durationMs: Long) {
+        if (durationMs <= 0L) return
+        val currentItem = forPlayer.currentMediaItem ?: return
+        val idx = forPlayer.currentMediaItemIndex
+        if (idx == C.INDEX_UNSET) return
+        val existingDuration = currentItem.mediaMetadata.durationMs
+        if (existingDuration == null || abs(existingDuration - durationMs) > 500L) {
+            val updatedMeta = currentItem.mediaMetadata.buildUpon()
+                .setDurationMs(durationMs)
+                .build()
+            val updatedItem = currentItem.buildUpon()
+                .setMediaMetadata(updatedMeta)
+                .build()
+            forPlayer.replaceMediaItem(idx, updatedItem)
+        }
+    }
+
+    fun play() {
+        runOnMain {
+            if (!::activePlayer.isInitialized || _queue.value.isEmpty()) return@runOnMain
             if (activePlayer.playbackState == Player.STATE_ENDED) {
                 activePlayer.seekTo(0)
+                _positionMs.value = 0L
             }
             startServiceIfNeeded()
             activePlayer.play()
@@ -462,119 +639,206 @@ object PlayerManager {
         }
     }
 
-    fun next() {
-        val q = _queue.value
-        if (q.isEmpty()) return
-        val nextIndex = computeNextIndex()
-        if (nextIndex != null) {
-            playAt(nextIndex)
-        } else {
-            /* Fin de la cola: se queda en la última, en pausa. */
-            activePlayer.pause()
+    fun pause() {
+        runOnMain {
+            if (::activePlayer.isInitialized) {
+                activePlayer.pause()
+            }
             fadingOutPlayer?.let { try { it.pause() } catch (_: Exception) { } }
         }
     }
 
-    fun prev() {
-        if (_queue.value.isEmpty()) return
-        /* Como en la app actual: si lleva más de 3 s, anterior
-           reinicia la canción en vez de ir a la anterior. */
-        if (activePlayer.currentPosition > 3000) {
-            activePlayer.seekTo(0)
-            _positionMs.value = 0L
-            return
+    fun togglePlay() {
+        runOnMain {
+            if (!::activePlayer.isInitialized || _queue.value.isEmpty()) return@runOnMain
+            if (activePlayer.isPlaying) {
+                pause()
+            } else {
+                play()
+            }
         }
-        val cur = _currentIndex.value
-        if (cur > 0) playAt(cur - 1) else activePlayer.seekTo(0)
+    }
+
+    fun next() {
+        runOnMain {
+            val nextIdx = synchronized(queueLock) {
+                if (queueManager.activeQueue.isEmpty()) return@runOnMain
+                queueManager.nextIndex(autoAdvance = false)
+            }
+            if (nextIdx != null) {
+                playAt(nextIdx)
+            } else if (::activePlayer.isInitialized) {
+                /* Fin de la cola: se queda en la última, en pausa. */
+                activePlayer.pause()
+            }
+        }
+    }
+
+    fun prev() {
+        runOnMain {
+            val isEmpty = synchronized(queueLock) { queueManager.activeQueue.isEmpty() }
+            if (isEmpty || !::activePlayer.isInitialized) return@runOnMain
+            /* Si lleva más de 3 s, anterior reinicia la canción en vez de
+               ir a la anterior. */
+            if (activePlayer.currentPosition > 3000) {
+                activePlayer.seekTo(0)
+                _positionMs.value = 0L
+                return@runOnMain
+            }
+            val prevIdx = synchronized(queueLock) { queueManager.prevIndex() }
+            if (prevIdx != null) {
+                playAt(prevIdx)
+            } else {
+                activePlayer.seekTo(0)
+                _positionMs.value = 0L
+            }
+        }
     }
 
     fun seekTo(positionMs: Long) {
-        val pos = positionMs.coerceIn(0L, _durationMs.value)
-        activePlayer.seekTo(pos)
-        _positionMs.value = pos
+        runOnMain {
+            if (!::activePlayer.isInitialized) return@runOnMain
+            val playerDur = activePlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val maxDur = maxOf(_durationMs.value, playerDur)
+            val pos = if (maxDur > 0L) {
+                positionMs.coerceIn(0L, maxDur)
+            } else {
+                positionMs.coerceAtLeast(0L)
+            }
+            activePlayer.seekTo(pos)
+            _positionMs.value = pos
+        }
     }
 
     fun toggleShuffle() {
-        _shuffle.value = !_shuffle.value
+        synchronized(queueLock) {
+            queueManager.toggleShuffle()
+            syncQueueStateLocked()
+        }
     }
 
     fun cycleRepeat() {
-        _repeatMode.value = when (_repeatMode.value) {
-            RepeatMode.OFF -> RepeatMode.ALL
-            RepeatMode.ALL -> RepeatMode.ONE
-            RepeatMode.ONE -> RepeatMode.OFF
+        synchronized(queueLock) {
+            queueManager.cycleRepeat()
+            syncQueueStateLocked()
         }
     }
 
     /* Detiene todo y apaga el servicio (botón "Detener" de la
        notificación). */
     fun stop() {
-        cancelCrossfade()
-        _mixMode.value = false
-        _tempo.value = 1.0f
-        try {
-            crossfadePlayer.stop()
-            crossfadePlayer.clearMediaItems()
-            crossfadePlayer.volume = 1f
-        } catch (_: Exception) {
+        runOnMain {
+            ++loadGeneration
+            cancelCrossfade()
+            _mixMode.value = false
+            _tempo.value = 1.0f
+            if (::player.isInitialized) {
+                try {
+                    player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                    player.volume = 1f
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                if (::crossfadePlayer.isInitialized) {
+                    crossfadePlayer.stop()
+                    crossfadePlayer.clearMediaItems()
+                    crossfadePlayer.volume = 1f
+                    crossfadePlayer.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                }
+            } catch (_: Exception) {
+            }
+            if (::player.isInitialized && ::activePlayer.isInitialized && activePlayer !== player) {
+                activePlayer = player
+            }
+            if (::player.isInitialized) {
+                player.stop()
+                player.clearMediaItems()
+            }
+            synchronized(queueLock) {
+                queueManager.clear()
+                syncQueueStateLocked()
+            }
+            _currentTrack.value = null
+            _isPlaying.value = false
+            _positionMs.value = 0L
+            _durationMs.value = 0L
+            if (::appContext.isInitialized) {
+                try {
+                    appContext.stopService(Intent(appContext, MusicService::class.java))
+                } catch (_: Exception) {
+                }
+            }
+            serviceStarted = false
         }
-        try {
-            player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
-            crossfadePlayer.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
-        } catch (_: Exception) {
-        }
-        player.stop()
-        player.clearMediaItems()
-        player.volume = 1f
-        activePlayer = player
-        _queue.value = emptyList()
-        _currentIndex.value = -1
-        _currentTrack.value = null
-        _isPlaying.value = false
-        _positionMs.value = 0L
-        _durationMs.value = 0L
-        try {
-            appContext.stopService(Intent(appContext, MusicService::class.java))
-        } catch (_: Exception) {
-        }
-        serviceStarted = false
     }
 
     private fun onTrackEnded() {
-        if (_repeatMode.value == RepeatMode.ONE) {
-            activePlayer.seekTo(0)
-            activePlayer.play()
-            return
+        val (nextIdx, isRepeatOne, curIdx) = synchronized(queueLock) {
+            Triple(
+                queueManager.nextIndex(autoAdvance = true),
+                queueManager.repeatMode == RepeatMode.ONE,
+                queueManager.currentIndex
+            )
         }
-        next()
+        when {
+            nextIdx == null -> if (::player.isInitialized) player.pause()
+            isRepeatOne && nextIdx == curIdx -> {
+                if (::player.isInitialized) {
+                    player.seekTo(0)
+                    _positionMs.value = 0L
+                    player.play()
+                }
+            }
+            else -> playAt(nextIdx)
+        }
     }
 
     /* El servicio en primer plano es lo que mantiene la música sonando
        fuera de la app; se arranca una sola vez al empezar a sonar, no
-       en cada cambio de canción (arrancarlo de nuevo en segundo plano
-       es lo que podía cerrar la app al saltar canciones). */
+       en cada cambio de canción. */
     private var serviceStarted = false
 
+    internal fun onServiceDestroyed() {
+        serviceStarted = false
+    }
+
     private fun startServiceIfNeeded() {
-        if (serviceStarted) return
+        if (serviceStarted || !::appContext.isInitialized) return
         try {
-            appContext.startForegroundService(Intent(appContext, MusicService::class.java))
+            ContextCompat.startForegroundService(
+                appContext,
+                Intent(appContext, MusicService::class.java)
+            )
             serviceStarted = true
         } catch (_: Exception) {
         }
     }
 
     private fun Track.toMediaItem(): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .setArtworkUri(artUri?.let { Uri.parse(it) })
-            .build()
         return MediaItem.Builder()
             .setUri(audioUri)
             .setMediaId(id)
-            .setMediaMetadata(metadata)
+            .setMediaMetadata(toMediaMetadata())
             .build()
     }
+}
+
+@OptIn(UnstableApi::class)
+internal fun Track.toMediaMetadata(overrideDurationMs: Long = 0L): MediaMetadata {
+    val builder = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album)
+        .setArtworkUri(artUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+
+    val resolvedDurationMs = if (overrideDurationMs > 0L) {
+        overrideDurationMs
+    } else {
+        (durationSec * 1000.0).toLong()
+    }
+    if (resolvedDurationMs > 0L) {
+        builder.setDurationMs(resolvedDurationMs)
+    }
+    return builder.build()
 }

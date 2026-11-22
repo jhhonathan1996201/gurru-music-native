@@ -54,6 +54,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val _loadingLyrics = MutableStateFlow(false)
     val loadingLyrics: StateFlow<Boolean> = _loadingLyrics.asStateFlow()
 
+    private val _lyricsOffsetMs = MutableStateFlow(0L)
+    val lyricsOffsetMs: StateFlow<Long> = _lyricsOffsetMs.asStateFlow()
+
+    private val _pendingLibraryAlbum = MutableStateFlow<String?>(null)
+    val pendingLibraryAlbum: StateFlow<String?> = _pendingLibraryAlbum.asStateFlow()
+
     private var currentLyricsTrackId: String? = null
 
     // ── Descargar letras de toda la Biblioteca ──────────────────────────
@@ -114,14 +120,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     playCounts.increment(track.id)
                 }
 
-                // Cargar letras automáticamente cuando cambia la pista
+                // Cargar letras y desfase guardado automáticamente cuando cambia la pista
                 if (track != null && track.id != currentLyricsTrackId) {
                     currentLyricsTrackId = track.id
                     _lyricsData.value = null
+                    _lyricsOffsetMs.value = LyricsCache.getOffsetMs(track.artist, track.title)
                     loadLyricsForCurrentTrack()
                 } else if (track == null) {
                     currentLyricsTrackId = null
                     _lyricsData.value = null
+                    _lyricsOffsetMs.value = 0L
                 }
             }
         }
@@ -133,12 +141,34 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             _loadingLyrics.value = true
             try {
                 _lyricsData.value = LyricsRepository.getLyrics(track)
+                _lyricsOffsetMs.value = LyricsCache.getOffsetMs(track.artist, track.title)
             } catch (_: Exception) {
                 _lyricsData.value = null
             } finally {
                 _loadingLyrics.value = false
             }
         }
+    }
+
+    fun adjustLyricsOffset(deltaMs: Long) {
+        val track = currentTrack.value ?: return
+        val updated = (_lyricsOffsetMs.value + deltaMs).coerceIn(-30_000L, 30_000L)
+        _lyricsOffsetMs.value = updated
+        LyricsCache.saveOffsetMs(track.artist, track.title, updated)
+    }
+
+    fun resetLyricsOffset() {
+        val track = currentTrack.value ?: return
+        _lyricsOffsetMs.value = 0L
+        LyricsCache.saveOffsetMs(track.artist, track.title, 0L)
+    }
+
+    fun requestLibraryAlbum(albumName: String) {
+        _pendingLibraryAlbum.value = albumName
+    }
+
+    fun consumePendingLibraryAlbum() {
+        _pendingLibraryAlbum.value = null
     }
 
 

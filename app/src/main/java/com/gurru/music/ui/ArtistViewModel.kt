@@ -56,11 +56,17 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
         YoutubeRepository.init(application)
     }
 
-    /* Carga el top 10, los álbumes y la información del artista. */
-    fun load(artist: String) {
+    /* Carga el top 10, los álbumes y la información del artista.
+       Si se indica targetAlbum, abre automáticamente ese álbum al terminar. */
+    fun load(artist: String, targetAlbum: String? = null) {
         val name = artist.trim()
         if (name.isEmpty()) return
-        if (name == loadedArtist && _topSongs.value.isNotEmpty()) return
+        if (name == loadedArtist && _topSongs.value.isNotEmpty()) {
+            if (!targetAlbum.isNullOrBlank()) {
+                selectAlbumByName(targetAlbum)
+            }
+            return
+        }
         loadedArtist = name
         _artistName.value = name
         _selectedAlbum.value = null
@@ -74,9 +80,29 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
                 val albums = ArtistRepository.getAlbums(name)
                 _topSongs.value = songs
                 _albums.value = albums
+                if (!targetAlbum.isNullOrBlank()) {
+                    val normTarget = com.gurru.music.data.normalizeForMatch(targetAlbum)
+                    val match = albums.firstOrNull {
+                        val n = com.gurru.music.data.normalizeForMatch(it.name)
+                        n == normTarget || n.contains(normTarget) || normTarget.contains(n)
+                    }
+                    if (match != null) {
+                        selectAlbum(match)
+                    }
+                }
             } catch (_: Exception) { }
             finally { _loading.value = false }
         }
+    }
+
+    fun selectAlbumByName(albumName: String) {
+        val normTarget = com.gurru.music.data.normalizeForMatch(albumName)
+        if (normTarget.isBlank()) return
+        val match = _albums.value.firstOrNull {
+            val n = com.gurru.music.data.normalizeForMatch(it.name)
+            n == normTarget || n.contains(normTarget) || normTarget.contains(n)
+        }
+        if (match != null) selectAlbum(match)
     }
 
     /* Al tocar un álbum, carga sus canciones (de iTunes, resueltas en

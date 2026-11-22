@@ -159,9 +159,8 @@ object DownloadRepository {
     }
 
     // ── Letra al terminar la descarga ────────────────────────────────────────
-    // Cuando una descarga termina, baja su letra y la guarda en el caché
-    // de la app (para verla sin internet). No bloquea nada: si no hay
-    // letra o falla, la descarga ya quedó y no pasa nada.
+    // Cuando una descarga termina, baja su letra (solo si no existe ya en
+    // caché) y guarda también el archivo .lrc junto a la canción sin duplicar.
     private fun fetchLyricsForCompleted(task: DownloadTask) {
         scope.launch {
             try {
@@ -177,10 +176,69 @@ object DownloadRepository {
                     origin      = TrackOrigin.YOUTUBE,
                     youtubeId   = task.videoId
                 )
-                LyricsRepository.getLyrics(track)
+                val lyrics = LyricsCache.get(task.artist, task.title)
+                    ?: LyricsRepository.getLyrics(track)
+                    ?: return@launch
+
+                saveLrcSidecar(task, lyrics)
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun saveLrcSidecar(task: DownloadTask, lyrics: LyricsData) {
+        val localPath = task.localPath
+        if (!localPath.isNullOrBlank()) {
+            writeLrcSidecarToFile(File(localPath), lyrics)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && ::appCtx.isInitialized) {
+            try {
+                val safeTitle = task.title.replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\\s\\-_]"), "").trim()
+                val safeArtist = task.artist.replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ\\s\\-_]"), "").trim()
+                val lrcName = if (safeArtist.isNotEmpty() && !safeTitle.lowercase().contains(safeArtist.lowercase())) {
+                    "$safeArtist - $safeTitle.lrc"
+                } else {
+                    "$safeTitle.lrc"
+                }
+                val relPath = "${Environment.DIRECTORY_MUSIC}/Gurru Music/"
+                val collection = MediaStore.Files.getContentUri("external")
+                val projection = arrayOf(MediaStore.MediaColumns._ID)
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
+                val alreadyExists = appCtx.contentResolver.query(
+                    collection,
+                    projection,
+                    selection,
+                    arrayOf(lrcName, relPath),
+                    null
+                )?.use { it.count > 0 } ?: false
+                if (alreadyExists) return
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, lrcName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = appCtx.contentResolver.insert(collection, values) ?: return
+                appCtx.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(LyricsCache.formatAsLrc(lyrics).toByteArray(Charsets.UTF_8))
+                }
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                appCtx.contentResolver.update(uri, done, null, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun writeLrcSidecarToFile(audioFile: File, lyrics: LyricsData): File? {
+        val parent = audioFile.parentFile ?: return null
+        if (!parent.exists()) parent.mkdirs()
+        val lrcFile = File(parent, "${audioFile.nameWithoutExtension}.lrc")
+        if (lrcFile.exists()) return lrcFile
+        lrcFile.writeText(LyricsCache.formatAsLrc(lyrics), Charsets.UTF_8)
+        return lrcFile
     }
 
     // ── Proceso de Descarga ────────────────────────────────────────────────────
@@ -393,7 +451,7 @@ object DownloadRepository {
             )
             updateTask(task.videoId) { finalTask }
             saveDownloads(_downloads.value)
-            fetchLyricsForCompleted(task)
+            fetchLyricsForCompleted(finalTask)
             tempDir.deleteRecursively()
             return true
         } catch (e: RangeNotSupportedException) {
@@ -534,7 +592,7 @@ object DownloadRepository {
 
             updateTask(task.videoId) { finalTask }
             saveDownloads(_downloads.value)
-            fetchLyricsForCompleted(task)
+            fetchLyricsForCompleted(finalTask)
 
         } catch (e: CancellationException) {
             // Cancelada por el usuario: limpiar archivo parcial

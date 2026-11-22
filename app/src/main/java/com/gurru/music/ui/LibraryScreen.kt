@@ -103,6 +103,17 @@ fun LibraryScreen(
 
     LaunchedEffect(Unit) { viewModel.checkPermission() }
 
+    val pendingAlbum by viewModel.pendingLibraryAlbum.collectAsState()
+    LaunchedEffect(pendingAlbum, tracks) {
+        val albumName = pendingAlbum ?: return@LaunchedEffect
+        val albumTracks = tracks.filter { it.album.equals(albumName, ignoreCase = true) }
+        if (albumTracks.isNotEmpty()) {
+            tab = LibTab.ALBUMS
+            drill = DrillGroup(LibTab.ALBUMS, albumTracks.first().album, albumTracks)
+            viewModel.consumePendingLibraryAlbum()
+        }
+    }
+
     /* Atrás: primero cierra el grupo abierto; en la Biblioteca
        principal minimiza la app en vez de salir (como en la app
        actual, para que la música siga sonando). */

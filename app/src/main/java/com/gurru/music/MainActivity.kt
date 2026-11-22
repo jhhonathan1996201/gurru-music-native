@@ -1,9 +1,13 @@
 package com.gurru.music
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -45,8 +50,20 @@ import com.gurru.music.ui.theme.LocalGurruTheme
    Fase 3: YouTube online.
    Una sola Activity con Navigation Compose. */
 class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* No bloqueante: la reproducción continúa aunque el usuario deniegue las notificaciones. */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
         setContent { GurruApp() }
     }
 }
@@ -109,7 +126,21 @@ fun GurruApp() {
                     composable("player") {
                         PlayerScreen(
                             viewModel = playerViewModel,
-                            downloadsViewModel = downloadsViewModel
+                            downloadsViewModel = downloadsViewModel,
+                            onGoToAlbum = { track ->
+                                if (track.album.isNotBlank()) {
+                                    if (track.origin == com.gurru.music.data.TrackOrigin.LOCAL) {
+                                        playerViewModel.requestLibraryAlbum(track.album)
+                                        navController.navigate("library") {
+                                            popUpTo("library") { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    } else {
+                                        artistViewModel.load(track.artist, targetAlbum = track.album)
+                                        navController.navigate("artist/${Uri.encode(track.artist)}")
+                                    }
+                                }
+                            }
                         )
                     }
                     composable("settings") {
