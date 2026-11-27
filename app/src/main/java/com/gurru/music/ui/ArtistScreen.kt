@@ -73,6 +73,10 @@ fun ArtistScreen(
     val selectedAlbum by artistViewModel.selectedAlbum.collectAsState()
     val albumTracks by artistViewModel.albumTracks.collectAsState()
     val loadingAlbum by artistViewModel.loadingAlbum.collectAsState()
+    val youtubeFavorites by youtubeViewModel.youtubeFavorites.collectAsState()
+    val favIds = remember(youtubeFavorites) {
+        youtubeFavorites.mapTo(HashSet()) { it.videoId }
+    }
 
     val downloads by downloadsViewModel?.downloads?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val activeDownloads = remember(downloads) {
@@ -198,7 +202,9 @@ fun ArtistScreen(
                     },
                     onDownload = downloadsViewModel?.let { vm -> { r -> vm.startDownload(r) } },
                     activeDownloads = activeDownloads,
-                    completedIds = completedIds
+                    completedIds = completedIds,
+                    favIds = favIds,
+                    onToggleFavorite = { r -> youtubeViewModel.toggleFavorite(r) }
                 )
             } else {
                 // ── Top 10 + Álbumes ─────────────────────────────────────
@@ -264,7 +270,9 @@ fun ArtistScreen(
                                 },
                                 onDownload = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
                                 downloadProgress = activeDownloads[result.videoId],
-                                isDownloaded = completedIds.contains(result.videoId)
+                                isDownloaded = completedIds.contains(result.videoId),
+                                isFavorite = favIds.contains(result.videoId),
+                                onToggleFavorite = { youtubeViewModel.toggleFavorite(result) }
                             )
                         }
                     } else {
@@ -332,7 +340,9 @@ private fun AlbumTracksList(
     onPlayTrack: (Int) -> Unit,
     onDownload: ((com.gurru.music.data.YoutubeSearchResult) -> Unit)?,
     activeDownloads: Map<String, Int>,
-    completedIds: Set<String>
+    completedIds: Set<String>,
+    favIds: Set<String>,
+    onToggleFavorite: (com.gurru.music.data.YoutubeSearchResult) -> Unit
 ) {
     val theme = LocalGurruTheme.current
     LazyColumn(
@@ -444,7 +454,9 @@ private fun AlbumTracksList(
                     onClick = { onPlayTrack(index) },
                     onDownload = onDownload?.let { dl -> { dl(result) } },
                     downloadProgress = activeDownloads[result.videoId],
-                    isDownloaded = completedIds.contains(result.videoId)
+                    isDownloaded = completedIds.contains(result.videoId),
+                    isFavorite = favIds.contains(result.videoId),
+                    onToggleFavorite = { onToggleFavorite(result) }
                 )
             }
         }

@@ -29,6 +29,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -94,6 +96,7 @@ fun LibraryScreen(
     val scanning by viewModel.scanning.collectAsState()
     val hasPermission by viewModel.hasPermission.collectAsState()
     val query by viewModel.query.collectAsState()
+    val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
     var tab by remember { mutableStateOf(LibTab.TRACKS) }
     var drill by remember { mutableStateOf<DrillGroup?>(null) }
 
@@ -275,8 +278,15 @@ fun LibraryScreen(
                 }
             }
             drill != null -> {
+                val activeDrill = if (drill!!.tab == LibTab.PLAYLISTS && drill!!.name == "Me gusta") {
+                    val byId = filtered.associateBy { it.id }
+                    val liked = localFavoriteIds.mapNotNull { byId[it] }
+                    drill!!.copy(tracks = liked)
+                } else {
+                    drill!!
+                }
                 DrillList(
-                    group = drill!!,
+                    group = activeDrill,
                     viewModel = viewModel,
                     onBack = { drill = null },
                     onOpenPlayer = onOpenPlayer
@@ -286,15 +296,88 @@ fun LibraryScreen(
                 TrackList(tracks = filtered, viewModel = viewModel, onOpenPlayer = onOpenPlayer)
             }
             tab == LibTab.PLAYLISTS -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "Aún no hay listas",
-                        color = theme.soft,
-                        fontSize = 15.sp
-                    )
+                val byId = remember(filtered) { filtered.associateBy { it.id } }
+                val likedTracks = remember(localFavoriteIds, byId) {
+                    localFavoriteIds.mapNotNull { byId[it] }
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                drill = DrillGroup(LibTab.PLAYLISTS, "Me gusta", likedTracks)
+                            }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFF4D6D).copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Favorite,
+                                contentDescription = "Me gusta",
+                                tint = Color(0xFFFF4D6D),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp)
+                        ) {
+                            Text(
+                                text = "Me gusta",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${likedTracks.size} canciones",
+                                fontSize = 12.5.sp,
+                                color = theme.soft
+                            )
+                        }
+                        if (likedTracks.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.playQueue(likedTracks, 0)
+                                    onOpenPlayer()
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(theme.accent, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Reproducir Me gusta",
+                                    tint = GurruBackground,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        } else {
+                            Text(text = "›", fontSize = 18.sp, color = theme.soft)
+                        }
+                    }
+                    if (likedTracks.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Toca el corazón en tus canciones locales para armar esta lista",
+                                color = theme.soft.copy(alpha = 0.7f),
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    }
                 }
             }
             else -> {
@@ -356,11 +439,15 @@ private fun TrackList(
     onOpenPlayer: () -> Unit
 ) {
     val currentTrack by viewModel.currentTrack.collectAsState()
+    val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
+    val favSet = remember(localFavoriteIds) { localFavoriteIds.toHashSet() }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         items(tracks, key = { it.id }) { track ->
             TrackRow(
                 track = track,
                 playing = track.id == currentTrack?.id,
+                isFavorite = favSet.contains(track.id),
+                onToggleFavorite = { viewModel.toggleLocalFavorite(track.id) },
                 onClick = {
                     val idx = tracks.indexOf(track)
                     viewModel.playQueue(tracks, idx)
@@ -371,11 +458,16 @@ private fun TrackList(
     }
 }
 
-/* Fila de canción: portada de 52px, título y artista · álbum, como en
-   la app actual. La que suena lleva el título en cian y un aro en la
-   portada. */
+/* Fila de canción: portada de 52px, título, artista · álbum y corazón de Me gusta.
+   La que suena lleva el título en cian y un aro en la portada. */
 @Composable
-fun TrackRow(track: Track, playing: Boolean, onClick: () -> Unit) {
+fun TrackRow(
+    track: Track,
+    playing: Boolean,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
     val theme = LocalGurruTheme.current
     Row(
         modifier = Modifier
@@ -419,6 +511,19 @@ fun TrackRow(track: Track, playing: Boolean, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (onToggleFavorite != null) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Quitar de Me gusta" else "Me gusta",
+                    tint = if (isFavorite) Color(0xFFFF4D6D) else theme.soft.copy(alpha = 0.7f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
     }
 }

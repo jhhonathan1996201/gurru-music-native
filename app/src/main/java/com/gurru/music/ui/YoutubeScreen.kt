@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -29,7 +30,10 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,8 +47,10 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.gurru.music.data.DownloadStatus
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +91,11 @@ fun YoutubeScreen(
     val searching   by viewModel.searching.collectAsState()
     val prepState   by viewModel.prepareState.collectAsState()
     val recents     by viewModel.recents.collectAsState()
+    val youtubeFavorites by viewModel.youtubeFavorites.collectAsState()
+    val favIds = remember(youtubeFavorites) {
+        youtubeFavorites.mapTo(HashSet()) { it.videoId }
+    }
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Buscar, 1 = Me gusta
 
     val downloads by downloadsViewModel?.downloads?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val activeDownloads = remember(downloads) {
@@ -152,7 +163,10 @@ fun YoutubeScreen(
                             onValueChange = { viewModel.setQuery(it) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { viewModel.search() }),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                activeTab = 0
+                                viewModel.search()
+                            }),
                             textStyle = TextStyle(
                                 color = Color.White,
                                 fontSize = 15.sp
@@ -176,7 +190,10 @@ fun YoutubeScreen(
                     }
                 }
                 Spacer(modifier = Modifier.width(4.dp))
-                IconButton(onClick = { viewModel.search() }) {
+                IconButton(onClick = {
+                    activeTab = 0
+                    viewModel.search()
+                }) {
                     if (searching) {
                         CircularProgressIndicator(
                             color     = theme.accent,
@@ -194,8 +211,37 @@ fun YoutubeScreen(
                 }
             }
 
-            // ── Separador ──────────────────────────────────────────────────
-            Spacer(modifier = Modifier.height(8.dp))
+            // ── Pestañas: Buscar | Me gusta ─────────────────────────────────
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, start = 12.dp, end = 12.dp)
+            ) {
+                val tabs = listOf("Buscar", "Me gusta (${youtubeFavorites.size})")
+                tabs.forEachIndexed { idx, label ->
+                    val selected = activeTab == idx
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { activeTab = idx },
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) Color.White else theme.soft,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 9.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .background(if (selected) theme.accent else Color.Transparent)
+                        )
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -203,7 +249,82 @@ fun YoutubeScreen(
                     .background(theme.softBlue.copy(alpha = 0.18f))
             )
 
-            // ── Lista de resultados y/o recientes ─────────────────────────
+            // ── Contenido según pestaña activa ──────────────────────────────
+            if (activeTab == 1) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    if (youtubeFavorites.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Aún no tienes canciones de YouTube en Me gusta",
+                                    color = theme.soft.copy(alpha = 0.7f),
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${youtubeFavorites.size} canciones en Me gusta",
+                                    color = theme.soft,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(theme.accent.copy(alpha = 0.16f))
+                                        .clickable { viewModel.playFavorites(0, onOpenPlayer) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Reproducir todo",
+                                        color = theme.accent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        itemsIndexed(youtubeFavorites, key = { _, it -> "fav-${it.videoId}" }) { index, result ->
+                            YoutubeTrackRow(
+                                result           = result,
+                                onClick          = { viewModel.playFavorites(index, onOpenPlayer) },
+                                onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
+                                downloadProgress = activeDownloads[result.videoId],
+                                isDownloaded     = completedIds.contains(result.videoId),
+                                isFavorite       = true,
+                                onToggleFavorite = { viewModel.toggleFavorite(result) }
+                            )
+                        }
+                    }
+                    item { Spacer(modifier = Modifier.height(12.dp)) }
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -231,7 +352,9 @@ fun YoutubeScreen(
                             },
                             onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
                             downloadProgress = activeDownloads[result.videoId],
-                            isDownloaded     = completedIds.contains(result.videoId)
+                            isDownloaded     = completedIds.contains(result.videoId),
+                            isFavorite       = favIds.contains(result.videoId),
+                            onToggleFavorite = { viewModel.toggleFavorite(result) }
                         )
                     }
                 } else if (query.isBlank()) {
@@ -288,12 +411,15 @@ fun YoutubeScreen(
                             },
                             onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
                             downloadProgress = activeDownloads[result.videoId],
-                            isDownloaded     = completedIds.contains(result.videoId)
+                            isDownloaded     = completedIds.contains(result.videoId),
+                            isFavorite       = favIds.contains(result.videoId),
+                            onToggleFavorite = { viewModel.toggleFavorite(result) }
                         )
                     }
                 }
 
                 item { Spacer(modifier = Modifier.height(12.dp)) }
+            }
             }
         }
 
@@ -397,7 +523,9 @@ fun YoutubeTrackRow(
     onClick: () -> Unit,
     onDownload: (() -> Unit)? = null,
     downloadProgress: Int? = null,
-    isDownloaded: Boolean = false
+    isDownloaded: Boolean = false,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null
 ) {
     val theme = LocalGurruTheme.current
     Row(
@@ -439,6 +567,21 @@ fun YoutubeTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+
+        // ── Botón de Me gusta ──────────────────────────────────────────
+        if (onToggleFavorite != null) {
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(38.dp)
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Quitar de Me gusta" else "Me gusta",
+                    tint = if (isFavorite) Color(0xFFFF4D6D) else theme.soft.copy(alpha = 0.7f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         // ── Botón de descarga ──────────────────────────────────────────

@@ -3,6 +3,7 @@ package com.gurru.music.player
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.LyricsCache
 import com.gurru.music.data.LyricsData
 import com.gurru.music.data.LyricsRepository
@@ -34,6 +35,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val repeatMode = PlayerManager.repeatMode
     val mixMode = PlayerManager.mixMode
     val tempo = PlayerManager.tempo
+
+    val localFavoriteIds = FavoritesRepository.localFavoriteIds
+    val youtubeFavorites = FavoritesRepository.youtubeFavorites
 
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
     val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
@@ -108,6 +112,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     init {
+        FavoritesRepository.init(application)
         if (_hasPermission.value) scanLibrary()
         // Cada vez que empieza una canción local distinta, suma 1 a su
         // contador (base de "Mezclas para ti"). El guardado evita contar
@@ -212,4 +217,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun cycleRepeat() = PlayerManager.cycleRepeat()
     fun playUserMix(tracks: List<Track>, crossfadeSec: Int) = PlayerManager.playUserMix(tracks, crossfadeSec)
     fun setTempo(speed: Float) = PlayerManager.setTempo(speed)
+    fun toggleFavorite(track: Track): Boolean = FavoritesRepository.toggleTrackFavorite(track)
+    fun toggleLocalFavorite(trackId: String): Boolean = FavoritesRepository.toggleLocalFavorite(trackId)
 }

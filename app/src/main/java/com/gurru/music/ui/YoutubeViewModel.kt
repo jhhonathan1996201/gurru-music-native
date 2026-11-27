@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gurru.music.data.ArtistCardData
+import com.gurru.music.data.FavoritesRepository
+import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.data.normalizeForMatch
@@ -42,6 +44,8 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     private val _recents = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
     val recents: StateFlow<List<YoutubeSearchResult>> = _recents.asStateFlow()
 
+    val youtubeFavorites: StateFlow<List<YoutubeSearchResult>> = FavoritesRepository.youtubeFavorites
+
     /* Tarjeta del artista oficial para la búsqueda */
     private val _artistCard = MutableStateFlow<ArtistCardData?>(null)
     val artistCard: StateFlow<ArtistCardData?> = _artistCard.asStateFlow()
@@ -55,6 +59,7 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         YoutubeRepository.init(application)
+        FavoritesRepository.init(application)
 
         // Restaurar la última búsqueda y los recientes al inicio
         viewModelScope.launch {
@@ -160,6 +165,59 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissError() { _prepareState.value = PrepareState.Idle }
+
+    fun toggleFavorite(result: YoutubeSearchResult): Boolean =
+        FavoritesRepository.toggleYoutubeFavorite(result)
+
+    /* Reproduce la playlist de favoritos de YouTube desde la posición indicada.
+       Resuelve al instante la canción elegida y encola toda la lista. */
+    fun playFavorites(startIndex: Int = 0, onOpenPlayer: () -> Unit) {
+        val favs = youtubeFavorites.value
+        if (favs.isEmpty() || startIndex !in favs.indices) return
+        viewModelScope.launch {
+            _prepareState.value = PrepareState.Preparing
+            try {
+                val fullQueue = favs.map { res ->
+                    Track(
+                        id = "youtube-${res.videoId}",
+                        title = res.title,
+                        artist = res.artist,
+                        album = res.album,
+                        durationSec = res.durationSec,
+                        artUri = res.thumbnailUrl,
+                        audioUri = "",
+                        folder = "",
+                        origin = TrackOrigin.YOUTUBE,
+                        youtubeId = res.videoId
+                    )
+                }
+                val target = favs[startIndex]
+                val url = withContext(Dispatchers.IO) {
+                    YoutubeRepository.getStreamUrl(target.videoId)
+                }
+                val readyQueue = fullQueue.toMutableList().also {
+                    it[startIndex] = it[startIndex].copy(audioUri = url)
+                }
+                PlayerManager.playQueue(readyQueue, startIndex)
+                _prepareState.value = PrepareState.Idle
+                onOpenPlayer()
+
+                withContext(Dispatchers.IO) {
+                    val nextEnd = minOf(startIndex + 3, favs.size)
+                    for (i in (startIndex + 1) until nextEnd) {
+                        try {
+                            YoutubeRepository.prefetch(favs[i].videoId)
+                        } catch (_: Exception) { }
+                    }
+                }
+            } catch (e: Exception) {
+                _prepareState.value = PrepareState.Error(
+                    message = e.message ?: "Error desconocido",
+                    result = favs[startIndex]
+                )
+            }
+        }
+    }
 
     /* Borra la búsqueda actual (texto y resultados) y la última búsqueda
        guardada, para que no vuelva al reabrir la app. */

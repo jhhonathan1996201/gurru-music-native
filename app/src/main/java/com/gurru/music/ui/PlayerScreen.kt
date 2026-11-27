@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +32,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -116,6 +120,18 @@ fun PlayerScreen(
     val repeatMode by viewModel.repeatMode.collectAsState()
     val mixMode by viewModel.mixMode.collectAsState()
     val tempo by viewModel.tempo.collectAsState()
+
+    val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
+    val youtubeFavorites by viewModel.youtubeFavorites.collectAsState()
+    val isFavorite = remember(track, localFavoriteIds, youtubeFavorites) {
+        val current = track ?: return@remember false
+        when (current.origin) {
+            TrackOrigin.LOCAL -> localFavoriteIds.contains(current.id)
+            TrackOrigin.YOUTUBE -> current.youtubeId?.let { vid ->
+                youtubeFavorites.any { it.videoId == vid }
+            } ?: false
+        }
+    }
 
     val lyricsData by viewModel.lyricsData.collectAsState()
     val loadingLyrics by viewModel.loadingLyrics.collectAsState()
@@ -397,10 +413,39 @@ fun PlayerScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(top = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Botón Me gusta (Local y YouTube)
+            if (track != null) {
+                val activeTrack = track!!
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isFavorite) Color(0xFFFF4D6D).copy(alpha = 0.22f) else GurruRowBackground)
+                        .clickable { viewModel.toggleFavorite(activeTrack) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Quitar de Me gusta" else "Me gusta",
+                        tint = if (isFavorite) Color(0xFFFF4D6D) else theme.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Me gusta",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isFavorite) Color(0xFFFF4D6D) else Color.White
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+
             // Botón Letras / Carátula
             Row(
                 modifier = Modifier

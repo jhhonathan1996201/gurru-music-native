@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentValues
 import android.provider.MediaStore
 import com.gurru.music.data.DownloadRepository
+import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.LyricsRepository
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.player.PlayerManager
@@ -24,6 +25,7 @@ class GurruApplication : Application() {
         YoutubeRepository.init(this)   // Fase 3: YouTube online
         DownloadRepository.init(this)  // Descargas online
         LyricsRepository.init(this)   // Caché de letras en la app
+        FavoritesRepository.init(this) // Favoritos (local y YouTube)
     }
 
     private fun installCrashLog() {
