@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import com.gurru.music.data.DownloadRepository
 import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.LyricsRepository
+import com.gurru.music.data.PlaylistRepository
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.player.PlayerManager
 import java.io.PrintWriter
@@ -26,6 +27,7 @@ class GurruApplication : Application() {
         DownloadRepository.init(this)  // Descargas online
         LyricsRepository.init(this)   // Caché de letras en la app
         FavoritesRepository.init(this) // Favoritos (local y YouTube)
+        PlaylistRepository.init(this)  // Playlists personalizadas (local y YouTube)
     }
 
     private fun installCrashLog() {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,12 +28,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -63,15 +70,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.gurru.music.R
+import com.gurru.music.data.LibrarySortOrder
 import com.gurru.music.data.Track
 import com.gurru.music.player.PlayerViewModel
+import com.gurru.music.ui.components.AddToLocalPlaylistDialog
+import com.gurru.music.ui.components.CreatePlaylistDialog
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 
-/* Sub-pestañas de la Biblioteca, igual que en la app actual. En Fase 1
-   las listas de reproducción todavía no existen: la pestaña Listas
-   muestra un texto y llegan en una fase posterior. */
+/* Sub-pestañas de la Biblioteca, igual que en la app actual. */
 enum class LibTab(val label: String) {
     TRACKS("Pistas"),
     ALBUMS("Álbumes"),
@@ -80,7 +88,12 @@ enum class LibTab(val label: String) {
     FOLDERS("Carpetas")
 }
 
-private data class DrillGroup(val tab: LibTab, val name: String, val tracks: List<Track>)
+private data class DrillGroup(
+    val tab: LibTab,
+    val name: String,
+    val tracks: List<Track>,
+    val playlistId: String? = null
+)
 
 private data class Group(val name: String, val tracks: List<Track>)
 
@@ -97,8 +110,12 @@ fun LibraryScreen(
     val hasPermission by viewModel.hasPermission.collectAsState()
     val query by viewModel.query.collectAsState()
     val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
+    val localPlaylists by viewModel.localPlaylists.collectAsState()
+    val sortOrder by viewModel.sortOrder.collectAsState()
     var tab by remember { mutableStateOf(LibTab.TRACKS) }
     var drill by remember { mutableStateOf<DrillGroup?>(null) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -124,8 +141,8 @@ fun LibraryScreen(
     BackHandler(enabled = drill != null) { drill = null }
     BackHandler(enabled = drill == null) { activity?.moveTaskToBack(true) }
 
-    val filtered = remember(tracks, query) {
-        if (query.isBlank()) {
+    val filtered = remember(tracks, query, sortOrder) {
+        val matching = if (query.isBlank()) {
             tracks
         } else {
             val q = query.trim().lowercase()
@@ -135,6 +152,25 @@ fun LibraryScreen(
                     it.album.lowercase().contains(q)
             }
         }
+        sortTracks(matching, sortOrder)
+    }
+
+    if (showCreatePlaylist) {
+        CreatePlaylistDialog(
+            title = "Nueva playlist local",
+            onDismiss = { showCreatePlaylist = false },
+            onCreate = { name -> viewModel.createLocalPlaylist(name) }
+        )
+    }
+
+    playlistTargetTrack?.let { target ->
+        AddToLocalPlaylistDialog(
+            track = target,
+            playlists = localPlaylists,
+            onAddTrack = { playlistId -> viewModel.addTrackToLocalPlaylist(playlistId, target.id) },
+            onCreatePlaylist = { name -> viewModel.createLocalPlaylist(name) },
+            onDismiss = { playlistTargetTrack = null }
+        )
     }
 
     Column(
@@ -257,6 +293,13 @@ fun LibraryScreen(
             )
         }
 
+        if (hasPermission && tracks.isNotEmpty() && drill == null && tab != LibTab.PLAYLISTS) {
+            LibrarySortBar(
+                sortOrder = sortOrder,
+                onSelect = { viewModel.setSortOrder(it) }
+            )
+        }
+
         when {
             !hasPermission -> {
                 PermissionBox(onRequest = { launcher.launch(viewModel.requiredPermission()) })
@@ -278,114 +321,259 @@ fun LibraryScreen(
                 }
             }
             drill != null -> {
-                val activeDrill = if (drill!!.tab == LibTab.PLAYLISTS && drill!!.name == "Me gusta") {
-                    val byId = filtered.associateBy { it.id }
-                    val liked = localFavoriteIds.mapNotNull { byId[it] }
-                    drill!!.copy(tracks = liked)
-                } else {
-                    drill!!
+                val activeDrill = when {
+                    drill!!.tab == LibTab.PLAYLISTS && drill!!.playlistId == null && drill!!.name == "Me gusta" -> {
+                        val byId = filtered.associateBy { it.id }
+                        val liked = localFavoriteIds.mapNotNull { byId[it] }
+                        drill!!.copy(tracks = liked)
+                    }
+                    drill!!.tab == LibTab.PLAYLISTS && drill!!.playlistId != null -> {
+                        val pl = localPlaylists.firstOrNull { it.id == drill!!.playlistId }
+                        val byId = filtered.associateBy { it.id }
+                        val items = pl?.trackIds?.mapNotNull { byId[it] } ?: emptyList()
+                        drill!!.copy(name = pl?.name ?: drill!!.name, tracks = items)
+                    }
+                    else -> {
+                        drill!!.copy(tracks = sortTracks(drill!!.tracks, sortOrder))
+                    }
                 }
                 DrillList(
                     group = activeDrill,
                     viewModel = viewModel,
                     onBack = { drill = null },
-                    onOpenPlayer = onOpenPlayer
+                    onOpenPlayer = onOpenPlayer,
+                    onAddToPlaylist = { playlistTargetTrack = it },
+                    onRemoveFromPlaylist = activeDrill.playlistId?.let { plId ->
+                        { track -> viewModel.removeTrackFromLocalPlaylist(plId, track.id) }
+                    }
                 )
             }
             tab == LibTab.TRACKS -> {
-                TrackList(tracks = filtered, viewModel = viewModel, onOpenPlayer = onOpenPlayer)
+                TrackList(
+                    tracks = filtered,
+                    viewModel = viewModel,
+                    onOpenPlayer = onOpenPlayer,
+                    onAddToPlaylist = { playlistTargetTrack = it }
+                )
             }
             tab == LibTab.PLAYLISTS -> {
                 val byId = remember(filtered) { filtered.associateBy { it.id } }
                 val likedTracks = remember(localFavoriteIds, byId) {
                     localFavoriteIds.mapNotNull { byId[it] }
                 }
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                drill = DrillGroup(LibTab.PLAYLISTS, "Me gusta", likedTracks)
-                            }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFFFF4D6D).copy(alpha = 0.22f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Favorite,
-                                contentDescription = "Me gusta",
-                                tint = Color(0xFFFF4D6D),
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 10.dp)
-                        ) {
-                            Text(
-                                text = "Me gusta",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${likedTracks.size} canciones",
-                                fontSize = 12.5.sp,
-                                color = theme.soft
-                            )
-                        }
-                        if (likedTracks.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    viewModel.playQueue(likedTracks, 0)
-                                    onOpenPlayer()
-                                },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .background(theme.accent, CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Reproducir Me gusta",
-                                    tint = GurruBackground,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        } else {
-                            Text(text = "›", fontSize = 18.sp, color = theme.soft)
-                        }
-                    }
-                    if (likedTracks.isEmpty()) {
-                        Box(
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    item {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 24.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(top = 10.dp, bottom = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(theme.accent.copy(alpha = 0.16f))
+                                .clickable { showCreatePlaylist = true }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Crear playlist",
+                                tint = theme.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                "Toca el corazón en tus canciones locales para armar esta lista",
-                                color = theme.soft.copy(alpha = 0.7f),
-                                fontSize = 13.5.sp
+                                text = "Crear playlist",
+                                color = theme.accent,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
+
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drill = DrillGroup(LibTab.PLAYLISTS, "Me gusta", likedTracks)
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFFF4D6D).copy(alpha = 0.22f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = "Me gusta",
+                                    tint = Color(0xFFFF4D6D),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 10.dp)
+                            ) {
+                                Text(
+                                    text = "Me gusta",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${likedTracks.size} canciones",
+                                    fontSize = 12.5.sp,
+                                    color = theme.soft
+                                )
+                            }
+                            if (likedTracks.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.playQueue(likedTracks, 0)
+                                        onOpenPlayer()
+                                    },
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .background(theme.accent, CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Reproducir Me gusta",
+                                        tint = GurruBackground,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                Text(text = "›", fontSize = 18.sp, color = theme.soft)
+                            }
+                        }
+                    }
+
+                    items(localPlaylists, key = { it.id }) { pl ->
+                        val plTracks = pl.trackIds.mapNotNull { byId[it] }
+                        val coverUri = plTracks.firstOrNull { !it.artUri.isNullOrBlank() }?.artUri
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    drill = DrillGroup(
+                                        tab = LibTab.PLAYLISTS,
+                                        name = pl.name,
+                                        tracks = plTracks,
+                                        playlistId = pl.id
+                                    )
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (coverUri != null) {
+                                AsyncImage(
+                                    model = coverUri,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(GurruRowBackground)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(theme.accent.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.QueueMusic,
+                                        contentDescription = null,
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 10.dp)
+                            ) {
+                                Text(
+                                    text = pl.name,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${plTracks.size} canciones",
+                                    fontSize = 12.5.sp,
+                                    color = theme.soft
+                                )
+                            }
+                            if (plTracks.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        viewModel.playQueue(plTracks, 0)
+                                        onOpenPlayer()
+                                    },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(theme.accent, CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Reproducir ${pl.name}",
+                                        tint = GurruBackground,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.deleteLocalPlaylist(pl.id) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Eliminar playlist",
+                                    tint = theme.soft.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (likedTracks.isEmpty() && localPlaylists.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "Crea una playlist o toca el corazón en tus canciones locales",
+                                    color = theme.soft.copy(alpha = 0.7f),
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        }
+                    }
+                    item { Spacer(modifier = Modifier.height(12.dp)) }
                 }
             }
             else -> {
-                val groups = remember(filtered, tab) {
+                val groups = remember(filtered, tab, sortOrder) {
                     when (tab) {
-                        LibTab.ALBUMS -> groupBy(filtered) { if (it.album.isBlank()) "Sin álbum" else it.album }
-                        LibTab.ARTISTS -> groupBy(filtered) { it.artist }
-                        LibTab.FOLDERS -> groupBy(filtered) { it.folder }
+                        LibTab.ALBUMS -> groupBy(filtered, sortOrder) { if (it.album.isBlank()) "Sin álbum" else it.album }
+                        LibTab.ARTISTS -> groupBy(filtered, sortOrder) { it.artist }
+                        LibTab.FOLDERS -> groupBy(filtered, sortOrder) { it.folder }
                         else -> emptyList()
                     }
                 }
@@ -398,10 +586,78 @@ fun LibraryScreen(
     }
 }
 
-private fun groupBy(tracks: List<Track>, key: (Track) -> String): List<Group> =
-    tracks.groupBy(key)
-        .map { (name, list) -> Group(name, list) }
-        .sortedBy { it.name.lowercase() }
+private fun sortTracks(tracks: List<Track>, sortOrder: LibrarySortOrder): List<Track> = when (sortOrder) {
+    LibrarySortOrder.ALPHABETICAL -> tracks.sortedBy { it.title.lowercase() }
+    LibrarySortOrder.RECENT -> tracks.sortedWith(
+        compareByDescending<Track> { it.dateAddedSec }.thenBy { it.title.lowercase() }
+    )
+}
+
+private fun groupBy(tracks: List<Track>, sortOrder: LibrarySortOrder, key: (Track) -> String): List<Group> {
+    val groups = tracks.groupBy(key).map { (name, list) -> Group(name, sortTracks(list, sortOrder)) }
+    return when (sortOrder) {
+        LibrarySortOrder.ALPHABETICAL -> groups.sortedBy { it.name.lowercase() }
+        LibrarySortOrder.RECENT -> groups.sortedWith(
+            compareByDescending<Group> { g -> g.tracks.maxOfOrNull { it.dateAddedSec } ?: 0L }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+}
+
+@Composable
+private fun LibrarySortBar(
+    sortOrder: LibrarySortOrder,
+    onSelect: (LibrarySortOrder) -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Orden:",
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = theme.soft
+        )
+        listOf(
+            LibrarySortOrder.ALPHABETICAL to Icons.Default.SortByAlpha,
+            LibrarySortOrder.RECENT to Icons.Default.Schedule
+        ).forEach { (option, icon) ->
+            val selected = sortOrder == option
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) theme.accent.copy(alpha = 0.2f) else GurruRowBackground)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) theme.accent else theme.softBlue.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable { onSelect(option) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) theme.accent else theme.soft,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = option.label,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    color = if (selected) theme.accent else Color.White
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun PermissionBox(onRequest: () -> Unit) {
@@ -436,7 +692,9 @@ private fun PermissionBox(onRequest: () -> Unit) {
 private fun TrackList(
     tracks: List<Track>,
     viewModel: PlayerViewModel,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onAddToPlaylist: ((Track) -> Unit)? = null,
+    onRemoveFromPlaylist: ((Track) -> Unit)? = null
 ) {
     val currentTrack by viewModel.currentTrack.collectAsState()
     val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
@@ -448,6 +706,8 @@ private fun TrackList(
                 playing = track.id == currentTrack?.id,
                 isFavorite = favSet.contains(track.id),
                 onToggleFavorite = { viewModel.toggleLocalFavorite(track.id) },
+                onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
+                onRemoveFromPlaylist = onRemoveFromPlaylist?.let { rem -> { rem(track) } },
                 onClick = {
                     val idx = tracks.indexOf(track)
                     viewModel.playQueue(tracks, idx)
@@ -458,7 +718,7 @@ private fun TrackList(
     }
 }
 
-/* Fila de canción: portada de 52px, título, artista · álbum y corazón de Me gusta.
+/* Fila de canción: portada de 52px, título, artista · álbum y botones de Me gusta / Playlist.
    La que suena lleva el título en cian y un aro en la portada. */
 @Composable
 fun TrackRow(
@@ -466,6 +726,8 @@ fun TrackRow(
     playing: Boolean,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val theme = LocalGurruTheme.current
@@ -515,13 +777,39 @@ fun TrackRow(
         if (onToggleFavorite != null) {
             IconButton(
                 onClick = onToggleFavorite,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = if (isFavorite) "Quitar de Me gusta" else "Me gusta",
                     tint = if (isFavorite) Color(0xFFFF4D6D) else theme.soft.copy(alpha = 0.7f),
                     modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        if (onAddToPlaylist != null) {
+            IconButton(
+                onClick = onAddToPlaylist,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlaylistAdd,
+                    contentDescription = "Agregar a playlist",
+                    tint = theme.soft.copy(alpha = 0.8f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        if (onRemoveFromPlaylist != null) {
+            IconButton(
+                onClick = onRemoveFromPlaylist,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Quitar de playlist",
+                    tint = theme.soft.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -583,7 +871,9 @@ private fun DrillList(
     group: DrillGroup,
     viewModel: PlayerViewModel,
     onBack: () -> Unit,
-    onOpenPlayer: () -> Unit
+    onOpenPlayer: () -> Unit,
+    onAddToPlaylist: ((Track) -> Unit)? = null,
+    onRemoveFromPlaylist: ((Track) -> Unit)? = null
 ) {
     val theme = LocalGurruTheme.current
     Column(modifier = Modifier.fillMaxSize()) {
@@ -611,24 +901,32 @@ private fun DrillList(
                     color = theme.soft
                 )
             }
-            IconButton(
-                onClick = {
-                    viewModel.playQueue(group.tracks, 0)
-                    onOpenPlayer()
-                },
-                modifier = Modifier
-                    .size(52.dp)
-                    .background(theme.accent, CircleShape)
-                    .shadow(16.dp, CircleShape)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Reproducir todo",
-                    tint = GurruBackground,
-                    modifier = Modifier.size(26.dp)
-                )
+            if (group.tracks.isNotEmpty()) {
+                IconButton(
+                    onClick = {
+                        viewModel.playQueue(group.tracks, 0)
+                        onOpenPlayer()
+                    },
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(theme.accent, CircleShape)
+                        .shadow(16.dp, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Reproducir todo",
+                        tint = GurruBackground,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
             }
         }
-        TrackList(tracks = group.tracks, viewModel = viewModel, onOpenPlayer = onOpenPlayer)
+        TrackList(
+            tracks = group.tracks,
+            viewModel = viewModel,
+            onOpenPlayer = onOpenPlayer,
+            onAddToPlaylist = onAddToPlaylist,
+            onRemoveFromPlaylist = onRemoveFromPlaylist
+        )
     }
 }

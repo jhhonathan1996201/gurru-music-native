@@ -1,6 +1,7 @@
 package com.gurru.music.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -15,6 +16,7 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 /* DataStore privado de YouTube: persiste última búsqueda y recientes. */
@@ -45,6 +47,7 @@ object YoutubeRepository {
     private val KEY_LAST_QUERY   = stringPreferencesKey("yt_last_query")
     private val KEY_LAST_RESULTS = stringPreferencesKey("yt_last_results")
     private val KEY_RECENTS      = stringPreferencesKey("yt_recents")
+    private val KEY_HIDE_RECENTS = booleanPreferencesKey("yt_hide_recents")
 
     private const val USER_AGENT_WEB =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
@@ -364,6 +367,388 @@ object YoutubeRepository {
         searchSongs(trimmed).take(10)
     }
 
+    /* Obtiene TODOS los álbumes del artista desde YouTube Music:
+       recorre los carruseles de Álbumes y Singles/EPs de la página del artista
+       y sigue los botones "Ver todo" (MPAD... / gridRenderer + continuations)
+       para no truncar la discografía a 10 resultados. */
+    suspend fun getArtistAlbums(artistName: String, browseId: String? = null): List<ArtistAlbum> = withContext(Dispatchers.IO) {
+        val trimmed = artistName.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+
+        val finalBrowseId = browseId ?: getArtistInfo(trimmed)?.browseId ?: return@withContext emptyList()
+        try {
+            val root = browseMusic(finalBrowseId) ?: return@withContext emptyList()
+            val sections = root.optJSONObject("contents")
+                ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents") ?: return@withContext emptyList()
+
+            val studioAlbums = mutableListOf<ArtistAlbum>()
+            val singlesAndEps = mutableListOf<ArtistAlbum>()
+
+            for (i in 0 until sections.length()) {
+                val cs = sections.getJSONObject(i).optJSONObject("musicCarouselShelfRenderer") ?: continue
+                val hdr = cs.optJSONObject("header")?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                val headerTitle = runsText(hdr?.optJSONObject("title")).lowercase()
+
+                val isAlbumsShelf = headerTitle.contains("álbum") || headerTitle.contains("album")
+                val isSinglesShelf = headerTitle.contains("single") || headerTitle.contains("sencillo") || headerTitle.contains("ep")
+                if (!isAlbumsShelf && !isSinglesShelf) continue
+
+                val targetList = if (isAlbumsShelf) studioAlbums else singlesAndEps
+                val moreEndpoint = hdr?.optJSONObject("moreContentButton")
+                    ?.optJSONObject("buttonRenderer")
+                    ?.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                val moreBrowseId = moreEndpoint?.optString("browseId")?.takeIf { it.isNotBlank() }
+                val moreParams = moreEndpoint?.optString("params")?.takeIf { it.isNotBlank() }
+
+                val expanded = if (moreBrowseId != null) {
+                    fetchFullAlbumGrid(moreBrowseId, moreParams, trimmed)
+                } else {
+                    emptyList()
+                }
+
+                if (expanded.isNotEmpty()) {
+                    targetList.addAll(expanded)
+                } else {
+                    val items = cs.optJSONArray("contents")
+                    if (items != null) {
+                        for (j in 0 until items.length()) {
+                            val item = items.getJSONObject(j).optJSONObject("musicTwoRowItemRenderer") ?: continue
+                            parseTwoRowAlbum(item, trimmed)?.let { targetList.add(it) }
+                        }
+                    }
+                }
+            }
+
+            (studioAlbums + singlesAndEps).distinctBy { normalizeForMatch(it.name) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun fetchFullAlbumGrid(
+        browseId: String,
+        params: String?,
+        artistName: String
+    ): List<ArtistAlbum> {
+        val collected = mutableListOf<ArtistAlbum>()
+        try {
+            val firstRoot = browseMusic(browseId, params) ?: return emptyList()
+            val sections = firstRoot.optJSONObject("contents")
+                ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                ?.optJSONArray("tabs")?.optJSONObject(0)
+                ?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents") ?: return emptyList()
+
+            var nextContinuation: String? = null
+            for (i in 0 until sections.length()) {
+                val sec = sections.getJSONObject(i)
+                val grid = sec.optJSONObject("gridRenderer")
+                if (grid != null) {
+                    val items = grid.optJSONArray("items")
+                    if (items != null) {
+                        for (j in 0 until items.length()) {
+                            val item = items.getJSONObject(j).optJSONObject("musicTwoRowItemRenderer") ?: continue
+                            parseTwoRowAlbum(item, artistName)?.let { collected.add(it) }
+                        }
+                    }
+                    nextContinuation = extractContinuationToken(grid.optJSONArray("continuations"))
+                }
+                val shelf = sec.optJSONObject("musicShelfRenderer")
+                if (shelf != null) {
+                    val items = shelf.optJSONArray("contents")
+                    if (items != null) {
+                        for (j in 0 until items.length()) {
+                            val item = items.getJSONObject(j).optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                            val name = extractTextFromFlexColumn(item, 0) ?: continue
+                            val bId = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.optString("browseId")
+                                ?.takeIf { it.isNotBlank() } ?: continue
+                            val thumb = extractThumbnailUrl(item)
+                            collected.add(
+                                ArtistAlbum(
+                                    collectionId = 0L,
+                                    name = name,
+                                    artistName = artistName,
+                                    artworkUrl = thumb,
+                                    year = 0,
+                                    trackCount = 0,
+                                    browseId = bId
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            var pages = 0
+            while (!nextContinuation.isNullOrBlank() && pages < 5) {
+                pages++
+                val contRoot = browseContinuation(nextContinuation) ?: break
+                val gridCont = contRoot.optJSONObject("continuationContents")?.optJSONObject("gridContinuation") ?: break
+                val items = gridCont.optJSONArray("items") ?: break
+                for (j in 0 until items.length()) {
+                    val item = items.getJSONObject(j).optJSONObject("musicTwoRowItemRenderer") ?: continue
+                    parseTwoRowAlbum(item, artistName)?.let { collected.add(it) }
+                }
+                nextContinuation = extractContinuationToken(gridCont.optJSONArray("continuations"))
+            }
+        } catch (_: Exception) {
+        }
+        return collected
+    }
+
+    private fun extractContinuationToken(continuations: JSONArray?): String? {
+        if (continuations == null || continuations.length() == 0) return null
+        return continuations.optJSONObject(0)
+            ?.optJSONObject("nextContinuationData")
+            ?.optString("continuation")
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun parseTwoRowAlbum(item: JSONObject, artistName: String): ArtistAlbum? {
+        val navBrowse = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint") ?: return null
+        val bId = navBrowse.optString("browseId").takeIf { it.isNotBlank() } ?: return null
+        val title = runsText(item.optJSONObject("title")).trim()
+        if (title.isBlank()) return null
+
+        val subText = runsText(item.optJSONObject("subtitle"))
+        val yearMatch = Regex("(19|20)\\d{2}").find(subText)
+        val year = yearMatch?.value?.toIntOrNull() ?: 0
+
+        val thumbs = item.optJSONObject("thumbnailRenderer")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+        val rawThumb = if (thumbs != null && thumbs.length() > 0) {
+            thumbs.getJSONObject(thumbs.length() - 1).optString("url")
+        } else null
+        val artwork = rawThumb?.let { optimizeThumbnailUrl(it) }
+
+        return ArtistAlbum(
+            collectionId = 0L,
+            name = title,
+            artistName = artistName,
+            artworkUrl = artwork,
+            year = year,
+            trackCount = 0,
+            browseId = bId
+        )
+    }
+
+    /* Obtiene directamente las canciones de un álbum de YouTube Music (MPREb_...). */
+    suspend fun getAlbumTracksFromYoutube(
+        albumBrowseId: String,
+        albumName: String,
+        artistName: String,
+        artworkUrl: String?
+    ): List<YoutubeSearchResult> = withContext(Dispatchers.IO) {
+        if (albumBrowseId.isBlank()) return@withContext emptyList()
+        try {
+            val root = browseMusic(albumBrowseId) ?: return@withContext emptyList()
+            val sections = root.optJSONObject("contents")
+                ?.optJSONObject("twoColumnBrowseResultsRenderer")
+                ?.optJSONObject("secondaryContents")
+                ?.optJSONObject("sectionListRenderer")
+                ?.optJSONArray("contents")
+                ?: root.optJSONObject("contents")
+                    ?.optJSONObject("singleColumnBrowseResultsRenderer")
+                    ?.optJSONArray("tabs")?.optJSONObject(0)
+                    ?.optJSONObject("tabRenderer")
+                    ?.optJSONObject("content")
+                    ?.optJSONObject("sectionListRenderer")
+                    ?.optJSONArray("contents")
+                ?: return@withContext emptyList()
+
+            val headerThumb = extractAlbumHeaderThumb(root) ?: artworkUrl
+            val tracks = mutableListOf<YoutubeSearchResult>()
+            for (i in 0 until sections.length()) {
+                val shelf = sections.getJSONObject(i).optJSONObject("musicShelfRenderer") ?: continue
+                val items = shelf.optJSONArray("contents") ?: continue
+                for (j in 0 until items.length()) {
+                    val item = items.getJSONObject(j).optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    val parsed = parseMusicListItem(item, defaultArtist = artistName) ?: continue
+                    tracks.add(
+                        parsed.copy(
+                            album = parsed.album.ifBlank { albumName },
+                            thumbnailUrl = parsed.thumbnailUrl ?: headerThumb
+                        )
+                    )
+                }
+            }
+            tracks
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun extractAlbumHeaderThumb(root: JSONObject): String? {
+        val primarySections = root.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+        val headerObj = primarySections?.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveHeaderRenderer")
+            ?: root.optJSONObject("header")?.optJSONObject("musicDetailHeaderRenderer")
+        val thumbs = headerObj?.optJSONObject("thumbnail")
+            ?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails") ?: return null
+        if (thumbs.length() == 0) return null
+        return optimizeThumbnailUrl(thumbs.getJSONObject(thumbs.length() - 1).optString("url"))
+    }
+
+    /* Resuelve metadatos faltantes (álbum y carátula HD) de una canción de YouTube
+       para descarga o navegación al álbum desde el reproductor. */
+    suspend fun resolveTrackMetadata(
+        videoId: String,
+        title: String,
+        artist: String
+    ): YoutubeSearchResult? = withContext(Dispatchers.IO) {
+        try {
+            val q = "$artist $title".trim()
+            if (q.isNotBlank()) {
+                val songs = searchSongs(q)
+                val byId = songs.firstOrNull { it.videoId == videoId && it.album.isNotBlank() }
+                if (byId != null) return@withContext byId
+
+                val normTitle = normalizeForMatch(title)
+                val normArtist = normalizeForMatch(artist)
+                val byMatch = songs.firstOrNull { s ->
+                    val st = normalizeForMatch(s.title)
+                    val sa = normalizeForMatch(s.artist)
+                    s.album.isNotBlank() &&
+                        (st == normTitle || st.contains(normTitle) || normTitle.contains(st)) &&
+                        (normArtist.isBlank() || sa == normArtist || sa.contains(normArtist) || normArtist.contains(sa))
+                }
+                if (byMatch != null) return@withContext byMatch
+            }
+
+            // Fallback con iTunes Song Search (muy confiable para álbum + portada 600x600)
+            val term = URLEncoder.encode("$artist $title".trim(), "UTF-8")
+            val url = URL("https://itunes.apple.com/search?term=$term&entity=song&limit=10&country=MX&lang=es")
+            val conn = url.openConnection() as HttpURLConnection
+            val body = try {
+                conn.connectTimeout = 8_000
+                conn.readTimeout = 8_000
+                conn.setRequestProperty("User-Agent", "GurruMusic/1.0 (Android)")
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+            val arr = JSONObject(body).optJSONArray("results") ?: return@withContext null
+            val normTitle = normalizeForMatch(title)
+            val normArtist = normalizeForMatch(artist)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val tName = o.optString("trackName", "")
+                val aName = o.optString("artistName", "")
+                val cName = o.optString("collectionName", "").trim()
+                if (cName.isBlank()) continue
+                val nt = normalizeForMatch(tName)
+                val na = normalizeForMatch(aName)
+                val titleMatch = nt == normTitle || nt.contains(normTitle) || normTitle.contains(nt)
+                val artistMatch = normArtist.isBlank() || na == normArtist || na.contains(normArtist) || normArtist.contains(na)
+                if (titleMatch && artistMatch) {
+                    val art100 = o.optString("artworkUrl100", "")
+                    val art600 = if (art100.isBlank()) null else art100.replace("100x100bb", "600x600bb")
+                    return@withContext YoutubeSearchResult(
+                        videoId = videoId,
+                        title = title,
+                        artist = artist,
+                        durationSec = o.optLong("trackTimeMillis", 0L) / 1000.0,
+                        thumbnailUrl = art600,
+                        album = cName
+                    )
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun browseMusic(browseId: String, params: String? = null): JSONObject? {
+        return try {
+            val visitor = cachedVisitorData ?: fetchVisitorData()
+            val body = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20241104.01.00")
+                        put("hl", "es")
+                        put("gl", "US")
+                        if (!visitor.isNullOrBlank()) put("visitorData", visitor)
+                    })
+                })
+                put("browseId", browseId)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+            val jsonResponse = postJson(
+                urlStr = "https://music.youtube.com/youtubei/v1/browse",
+                jsonBody = body.toString(),
+                userAgent = USER_AGENT_WEB,
+                headers = mapOf(
+                    "Origin" to "https://music.youtube.com",
+                    "Referer" to "https://music.youtube.com/"
+                )
+            )
+            JSONObject(jsonResponse)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun browseContinuation(continuation: String): JSONObject? {
+        return try {
+            val visitor = cachedVisitorData ?: fetchVisitorData()
+            val body = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20241104.01.00")
+                        put("hl", "es")
+                        put("gl", "US")
+                        if (!visitor.isNullOrBlank()) put("visitorData", visitor)
+                    })
+                })
+                put("continuation", continuation)
+            }
+            val jsonResponse = postJson(
+                urlStr = "https://music.youtube.com/youtubei/v1/browse?ctoken=$continuation&continuation=$continuation",
+                jsonBody = body.toString(),
+                userAgent = USER_AGENT_WEB,
+                headers = mapOf(
+                    "Origin" to "https://music.youtube.com",
+                    "Referer" to "https://music.youtube.com/"
+                )
+            )
+            JSONObject(jsonResponse)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun runsText(obj: JSONObject?): String {
+        val runs = obj?.optJSONArray("runs") ?: return ""
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.getJSONObject(i).optString("text"))
+        }
+        return sb.toString()
+    }
+
     private fun parseMusicListItem(item: JSONObject, defaultArtist: String): YoutubeSearchResult? {
         val videoId = extractVideoIdFromMusicItem(item) ?: return null
         val title = extractTextFromFlexColumn(item, 0) ?: return null
@@ -500,11 +885,11 @@ object YoutubeRepository {
         streamCache[videoId]?.let { return@withContext it }
 
         // Intentar primero con VISIONOS (cliente Apple Vision Pro)
-        var url = extractStreamWithVisionOS(videoId)
+        var url = extractStreamWithVisionOS(videoId, preferMp4Only = false)
 
         // Si no devuelve formato directo, intentar con cliente fallback ANDROID_VR
         if (url == null) {
-            url = extractStreamWithAndroidVR(videoId)
+            url = extractStreamWithAndroidVR(videoId, preferMp4Only = false)
         }
 
         if (url != null) {
@@ -515,7 +900,16 @@ object YoutubeRepository {
         throw Exception("No se pudo obtener el audio de esta canción. YouTube restringió la reproducción.")
     }
 
-    private fun extractStreamWithVisionOS(videoId: String): String? {
+    /* Para descargas: exige preferentemente audio/mp4 (.m4a) para poder incrustar
+       metadatos (título, artista, álbum y portada) dentro del propio archivo. */
+    suspend fun getDownloadStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
+        val mp4Url = extractStreamWithVisionOS(videoId, preferMp4Only = true)
+            ?: extractStreamWithAndroidVR(videoId, preferMp4Only = true)
+        if (mp4Url != null) return@withContext mp4Url
+        getStreamUrl(videoId)
+    }
+
+    private fun extractStreamWithVisionOS(videoId: String, preferMp4Only: Boolean = false): String? {
         return try {
             val visitor = ensureVisitorData()
             val endpoint = "https://www.youtube.com/youtubei/v1/player"
@@ -550,13 +944,13 @@ object YoutubeRepository {
             )
 
             val jsonResponse = postJson(endpoint, body.toString(), USER_AGENT_VISIONOS, headers)
-            pickBestAudioUrl(JSONObject(jsonResponse))
+            pickBestAudioUrl(JSONObject(jsonResponse), preferMp4Only = preferMp4Only)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun extractStreamWithAndroidVR(videoId: String): String? {
+    private fun extractStreamWithAndroidVR(videoId: String, preferMp4Only: Boolean = false): String? {
         return try {
             val visitor = cachedVisitorData ?: ""
             val endpoint = "https://www.youtube.com/youtubei/v1/player"
@@ -588,13 +982,13 @@ object YoutubeRepository {
             )
 
             val jsonResponse = postJson(endpoint, body.toString(), USER_AGENT_WEB, headers)
-            pickBestAudioUrl(JSONObject(jsonResponse))
+            pickBestAudioUrl(JSONObject(jsonResponse), preferMp4Only = preferMp4Only)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun pickBestAudioUrl(root: JSONObject): String? {
+    private fun pickBestAudioUrl(root: JSONObject, preferMp4Only: Boolean = false): String? {
         val streamingData = root.optJSONObject("streamingData") ?: return null
 
         // 1. Revisar formatos adaptativos (solo audio)
@@ -614,14 +1008,19 @@ object YoutubeRepository {
                 audioCandidates.add(AudioCandidate(directUrl, bitrate, itag, mime))
             }
 
-            // Preferir la mayor calidad AAC (M4A): itag 141 (AAC 256kbps),
-            // luego itag 140 (AAC 128kbps); si no hay ninguno, el de mayor bitrate
-            val best = audioCandidates.firstOrNull { it.itag == 141 }
-                ?: audioCandidates.firstOrNull { it.itag == 140 }
-                ?: audioCandidates.maxByOrNull { it.bitrate }
+            val mp4Candidates = audioCandidates.filter { it.mime.contains("mp4", ignoreCase = true) }
+            val bestMp4 = mp4Candidates.firstOrNull { it.itag == 141 }
+                ?: mp4Candidates.firstOrNull { it.itag == 140 }
+                ?: mp4Candidates.maxByOrNull { it.bitrate }
 
-            if (best != null) return best.url
+            if (bestMp4 != null) return bestMp4.url
+            if (preferMp4Only) return null
+
+            val bestAny = audioCandidates.maxByOrNull { it.bitrate }
+            if (bestAny != null) return bestAny.url
         }
+
+        if (preferMp4Only) return null
 
         // 2. Si no hay adaptativos, buscar en formatos combinados (progressive)
         val progressive = streamingData.optJSONArray("formats")
@@ -715,7 +1114,26 @@ object YoutubeRepository {
                 if (id.isBlank() || id == excludeVideoId) continue
 
                 val title = item.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
-                val artist = item.optJSONObject("longBylineText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
+                val bylineRuns = item.optJSONObject("longBylineText")?.optJSONArray("runs")
+                val artist = bylineRuns?.optJSONObject(0)?.optString("text") ?: ""
+                var albumName = ""
+                if (bylineRuns != null) {
+                    for (k in 0 until bylineRuns.length()) {
+                        val run = bylineRuns.getJSONObject(k)
+                        val pageType = run.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("browseEndpoint")
+                            ?.optJSONObject("browseEndpointContextSupportedConfigs")
+                            ?.optJSONObject("browseEndpointContextMusicConfig")
+                            ?.optString("pageType")
+                        if (pageType == "MUSIC_PAGE_TYPE_ALBUM") {
+                            val alb = run.optString("text").trim()
+                            if (alb.isNotBlank()) {
+                                albumName = alb
+                                break
+                            }
+                        }
+                    }
+                }
                 val durStr = item.optJSONObject("lengthText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
                 val durationSec = parseDurationToSeconds(durStr)
 
@@ -732,7 +1150,8 @@ object YoutubeRepository {
                         title = title,
                         artist = artist,
                         durationSec = durationSec,
-                        thumbnailUrl = thumbUrl
+                        thumbnailUrl = thumbUrl,
+                        album = albumName
                     )
                 )
             }
@@ -759,6 +1178,23 @@ object YoutubeRepository {
             appCtx.youtubeDs.data.first()[KEY_RECENTS]
         } catch (_: Exception) { null } ?: return emptyList()
         return resultsFromJson(json)
+    }
+
+    suspend fun getHideRecents(): Boolean {
+        return try {
+            appCtx.youtubeDs.data.first()[KEY_HIDE_RECENTS] ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun setHideRecents(hide: Boolean) {
+        try {
+            appCtx.youtubeDs.edit { prefs ->
+                prefs[KEY_HIDE_RECENTS] = hide
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // ── Persistencia de última búsqueda ────────────────────────────────────────
@@ -978,6 +1414,7 @@ object YoutubeRepository {
                 put("artist",      r.artist)
                 put("durationSec", r.durationSec)
                 put("thumbUrl",    r.thumbnailUrl ?: "")
+                put("album",       r.album)
             })
         }
         return array.toString()
@@ -992,7 +1429,8 @@ object YoutubeRepository {
                 title        = o.getString("title"),
                 artist       = o.getString("artist"),
                 durationSec  = o.getDouble("durationSec"),
-                thumbnailUrl = o.getString("thumbUrl").takeIf { it.isNotEmpty() }
+                thumbnailUrl = o.getString("thumbUrl").takeIf { it.isNotEmpty() },
+                album        = o.optString("album", "")
             )
         }
     } catch (_: Exception) { emptyList() }

@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.gurru.music.BuildConfig
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 
 /* Ajustes: color del tema (7 temas neón, se aplican al instante en
@@ -43,6 +46,7 @@ import com.gurru.music.ui.theme.LocalGurruTheme
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     playerViewModel: PlayerViewModel,
+    youtubeViewModel: YoutubeViewModel? = null,
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
@@ -188,6 +192,49 @@ fun SettingsScreen(
                         fontSize = 13.sp,
                         color = theme.soft,
                         modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+        if (youtubeViewModel != null) {
+            item {
+                val hideRecents by youtubeViewModel.hideRecents.collectAsState()
+                Text(
+                    text = "YouTube",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.soft,
+                    modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GurruRowBackground)
+                        .clickable { youtubeViewModel.toggleHideRecents() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Esconder escuchados recientes",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Oculta la sección \"Escuchado recientemente\" en YouTube",
+                            fontSize = 12.sp,
+                            color = theme.soft
+                        )
+                    }
+                    Switch(
+                        checked = hideRecents,
+                        onCheckedChange = { youtubeViewModel.setHideRecents(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GurruBackground,
+                            checkedTrackColor = theme.accent
+                        )
                     )
                 }
             }

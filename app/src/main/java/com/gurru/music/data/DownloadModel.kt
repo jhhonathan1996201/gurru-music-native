@@ -17,6 +17,7 @@ data class DownloadTask(
     val artist: String,
     val durationSec: Double,
     val thumbnailUrl: String?,
+    val album: String = "",
     val progress: Int = 0,             // 0..100 %
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = 0L,

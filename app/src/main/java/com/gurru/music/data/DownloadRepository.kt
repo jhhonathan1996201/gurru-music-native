@@ -90,6 +90,7 @@ object DownloadRepository {
             artist          = result.artist,
             durationSec     = result.durationSec,
             thumbnailUrl    = result.thumbnailUrl,
+            album           = result.album,
             progress        = 0,
             status          = DownloadStatus.PREPARING
         )
@@ -153,7 +154,8 @@ object DownloadRepository {
                 title        = task.title,
                 artist       = task.artist,
                 durationSec  = task.durationSec,
-                thumbnailUrl = task.thumbnailUrl
+                thumbnailUrl = task.thumbnailUrl,
+                album        = task.album
             )
         )
     }
@@ -168,7 +170,7 @@ object DownloadRepository {
                     id          = "download-${task.videoId}",
                     title       = task.title,
                     artist      = task.artist,
-                    album       = "Gurru Music",
+                    album       = task.album.ifBlank { "Gurru Music" },
                     durationSec = task.durationSec,
                     artUri      = task.thumbnailUrl,
                     audioUri    = task.localUri ?: task.localPath ?: "",
@@ -362,6 +364,8 @@ object DownloadRepository {
         var targetUri: Uri? = null
         var targetFile: File? = null
         val tempDir = File(appCtx.cacheDir, "gurru_dl_${task.videoId}").apply { mkdirs() }
+        val rawFile = File(tempDir, "raw.m4a")
+        val taggedFile = File(tempDir, "tagged.m4a")
         try {
             val partSize = totalBytes / DOWNLOAD_PARTS
             val downloadedBytes = AtomicLong(0L)
@@ -417,20 +421,39 @@ object DownloadRepository {
                 }
             }
 
+            FileOutputStream(rawFile).use { rawOut ->
+                for (part in 0 until DOWNLOAD_PARTS) {
+                    File(tempDir, "part$part").inputStream().use { input ->
+                        input.copyTo(rawOut)
+                    }
+                }
+                rawOut.flush()
+            }
+
+            val resolvedAlbum = task.album.ifBlank { "Gurru Music" }
+            val coverBytes = downloadCoverArtBytes(task.thumbnailUrl)
+            val taggedOk = Mp4MetadataTagger.writeTags(
+                inputFile = rawFile,
+                outputFile = taggedFile,
+                title = task.title,
+                artist = task.artist,
+                album = resolvedAlbum,
+                coverBytes = coverBytes
+            )
+            val finalSource = if (taggedOk && taggedFile.exists() && taggedFile.length() > 0L) taggedFile else rawFile
+
             val safeArtist = sanitizeFileName(task.artist.ifBlank { "Desconocido" })
             val safeTitle = sanitizeFileName(task.title.ifBlank { "Audio" })
             val fileName = "$safeArtist - $safeTitle.m4a"
-            val created = createAudioOutputFile(fileName, task.title, task.artist)
+            val created = createAudioOutputFile(fileName, task.title, task.artist, resolvedAlbum)
             outputStream = created.first
             targetUri = created.second
             targetFile = created.third
             if (outputStream == null) {
                 throw Exception("No se pudo crear el archivo en el almacenamiento del teléfono")
             }
-            for (part in 0 until DOWNLOAD_PARTS) {
-                File(tempDir, "part$part").inputStream().use { input ->
-                    input.copyTo(outputStream)
-                }
+            finalSource.inputStream().use { input ->
+                input.copyTo(outputStream)
             }
             outputStream.flush()
 
@@ -444,6 +467,7 @@ object DownloadRepository {
                 MediaScannerConnection.scanFile(appCtx, arrayOf(f.absolutePath), arrayOf("audio/mp4"), null)
             }
             val finalTask = task.copy(
+                album = resolvedAlbum,
                 progress = 100,
                 status = DownloadStatus.COMPLETED,
                 localUri = targetUri?.toString(),
@@ -474,11 +498,27 @@ object DownloadRepository {
         var outputStream: OutputStream? = null
         var targetUri: Uri? = null
         var targetFile: File? = null
+        val singleTempDir = File(appCtx.cacheDir, "gurru_single_${task.videoId}").apply { mkdirs() }
 
         try {
-            // 1. Obtener URL de stream de audio directa
+            // 1. Obtener URL de stream de audio directa (.m4a) y completar metadatos faltantes (álbum/portada)
             updateTask(task.videoId) { it.copy(status = DownloadStatus.PREPARING) }
-            val streamUrl = YoutubeRepository.getStreamUrl(task.videoId)
+            val enriched = if (task.album.isBlank() || task.thumbnailUrl.isNullOrBlank()) {
+                YoutubeRepository.resolveTrackMetadata(task.videoId, task.title, task.artist)
+            } else null
+
+            val resolvedTask = task.copy(
+                album = task.album.ifBlank { enriched?.album.orEmpty() },
+                thumbnailUrl = task.thumbnailUrl ?: enriched?.thumbnailUrl
+            )
+            updateTask(task.videoId) {
+                it.copy(
+                    album = resolvedTask.album,
+                    thumbnailUrl = resolvedTask.thumbnailUrl
+                )
+            }
+
+            val streamUrl = YoutubeRepository.getDownloadStreamUrl(resolvedTask.videoId)
 
             // ratebypass=yes le pide al servidor de YouTube que NO limite
             // la velocidad de descarga (sin esto, el servidor la reduce y
@@ -494,13 +534,14 @@ object DownloadRepository {
             // la descarga simple de abajo.
             val totalBytesForParallel = getContentLength(downloadUrl)
             if (totalBytesForParallel > 512 * 1024) {
-                if (tryDownloadInParallel(task, downloadUrl, totalBytesForParallel)) {
+                if (tryDownloadInParallel(resolvedTask, downloadUrl, totalBytesForParallel)) {
+                    singleTempDir.deleteRecursively()
                     return@withContext
                 }
             }
 
             // 2. Conectar al stream
-            updateTask(task.videoId) { it.copy(status = DownloadStatus.DOWNLOADING) }
+            updateTask(resolvedTask.videoId) { it.copy(status = DownloadStatus.DOWNLOADING) }
             val url = URL(downloadUrl)
             val conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000
@@ -520,12 +561,62 @@ object DownloadRepository {
             val totalBytes = conn.contentLengthLong.coerceAtLeast(1L)
             val inputStream: InputStream = conn.inputStream
 
-            // 3. Crear destino en MediaStore / Carpeta Music
-            val safeArtist = sanitizeFileName(task.artist.ifBlank { "Desconocido" })
-            val safeTitle = sanitizeFileName(task.title.ifBlank { "Audio" })
+            val rawFile = File(singleTempDir, "raw.m4a")
+            val taggedFile = File(singleTempDir, "tagged.m4a")
+
+            // 3. Descargar a archivo temporal con buffer de 64KB
+            val buffer = ByteArray(64 * 1024)
+            var bytesRead: Int
+            var downloadedBytes = 0L
+            var lastReportedProgress = -1
+            var lastReportTime = 0L
+            val downloadStartMs = System.currentTimeMillis()
+
+            FileOutputStream(rawFile).use { rawOut ->
+                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
+                    rawOut.write(buffer, 0, bytesRead)
+                    downloadedBytes += bytesRead
+
+                    val currentProgress = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+                    val now = System.currentTimeMillis()
+
+                    if ((currentProgress >= lastReportedProgress + 2 && now - lastReportTime > 250) || currentProgress == 100) {
+                        lastReportedProgress = currentProgress
+                        lastReportTime = now
+                        val elapsedSec = ((now - downloadStartMs) / 1000.0).coerceAtLeast(0.5)
+                        val speed = (downloadedBytes / elapsedSec).toLong()
+                        updateTask(resolvedTask.videoId) {
+                            it.copy(
+                                progress = currentProgress,
+                                bytesDownloaded = downloadedBytes,
+                                totalBytes = totalBytes,
+                                speedBytesPerSec = speed
+                            )
+                        }
+                    }
+                }
+                rawOut.flush()
+            }
+
+            // 4. Incrustar metadatos (título, artista, álbum y foto de portada) dentro del .m4a
+            val resolvedAlbum = resolvedTask.album.ifBlank { "Gurru Music" }
+            val coverBytes = downloadCoverArtBytes(resolvedTask.thumbnailUrl)
+            val taggedOk = Mp4MetadataTagger.writeTags(
+                inputFile = rawFile,
+                outputFile = taggedFile,
+                title = resolvedTask.title,
+                artist = resolvedTask.artist,
+                album = resolvedAlbum,
+                coverBytes = coverBytes
+            )
+            val finalSource = if (taggedOk && taggedFile.exists() && taggedFile.length() > 0L) taggedFile else rawFile
+
+            // 5. Crear destino en MediaStore / Carpeta Music con el álbum real
+            val safeArtist = sanitizeFileName(resolvedTask.artist.ifBlank { "Desconocido" })
+            val safeTitle = sanitizeFileName(resolvedTask.title.ifBlank { "Audio" })
             val fileName = "$safeArtist - $safeTitle.m4a"
 
-            val created = createAudioOutputFile(fileName, task.title, task.artist)
+            val created = createAudioOutputFile(fileName, resolvedTask.title, resolvedTask.artist, resolvedAlbum)
             outputStream = created.first
             targetUri    = created.second
             targetFile   = created.third
@@ -534,42 +625,10 @@ object DownloadRepository {
                 throw Exception("No se pudo crear el archivo en el almacenamiento del teléfono")
             }
 
-            // 4. Copiar bytes con buffer ampliado de 64KB y reporte eficiente
-            val buffer = ByteArray(64 * 1024)
-            var bytesRead: Int
-            var downloadedBytes = 0L
-            var lastReportedProgress = -1
-            var lastReportTime = 0L
-            val downloadStartMs = System.currentTimeMillis()
-
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                outputStream.write(buffer, 0, bytesRead)
-                downloadedBytes += bytesRead
-
-                val currentProgress = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                val now = System.currentTimeMillis()
-
-                if ((currentProgress >= lastReportedProgress + 2 && now - lastReportTime > 250) || currentProgress == 100) {
-                    lastReportedProgress = currentProgress
-                    lastReportTime = now
-                    // Velocidad media desde que empezó la descarga (para ver
-                    // en pantalla si YouTube la está limitando)
-                    val elapsedSec = ((now - downloadStartMs) / 1000.0).coerceAtLeast(0.5)
-                    val speed = (downloadedBytes / elapsedSec).toLong()
-                    updateTask(task.videoId) {
-                        it.copy(
-                            progress = currentProgress,
-                            bytesDownloaded = downloadedBytes,
-                            totalBytes = totalBytes,
-                            speedBytesPerSec = speed
-                        )
-                    }
-                }
-            }
-
+            finalSource.inputStream().use { it.copyTo(outputStream) }
             outputStream.flush()
 
-            // 5. Finalizar archivo en MediaStore
+            // 6. Finalizar archivo en MediaStore
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && targetUri != null) {
                 val completeValues = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
@@ -582,15 +641,16 @@ object DownloadRepository {
                 MediaScannerConnection.scanFile(appCtx, arrayOf(f.absolutePath), arrayOf("audio/mp4"), null)
             }
 
-            // 6. Marcar como completada y persistir
-            val finalTask = task.copy(
+            // 7. Marcar como completada y persistir
+            val finalTask = resolvedTask.copy(
+                album        = resolvedAlbum,
                 progress     = 100,
                 status       = DownloadStatus.COMPLETED,
                 localUri     = targetUri?.toString(),
                 localPath    = targetFile?.absolutePath
             )
 
-            updateTask(task.videoId) { finalTask }
+            updateTask(resolvedTask.videoId) { finalTask }
             saveDownloads(_downloads.value)
             fetchLyricsForCompleted(finalTask)
 
@@ -608,23 +668,45 @@ object DownloadRepository {
             }
         } finally {
             try { outputStream?.close() } catch (_: Exception) { }
+            try { singleTempDir.deleteRecursively() } catch (_: Exception) { }
             activeJobs.remove(task.videoId)
+        }
+    }
+
+    private fun downloadCoverArtBytes(thumbnailUrl: String?): ByteArray? {
+        if (thumbnailUrl.isNullOrBlank()) return null
+        return try {
+            val conn = URL(thumbnailUrl).openConnection() as HttpURLConnection
+            conn.connectTimeout = 8_000
+            conn.readTimeout = 8_000
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.instanceFollowRedirects = true
+            try {
+                if (conn.responseCode !in 200..299) return null
+                conn.inputStream.use { it.readBytes() }.takeIf { it.isNotEmpty() }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
     private fun createAudioOutputFile(
         fileName: String,
         title: String,
-        artist: String
+        artist: String,
+        album: String
     ): Triple<OutputStream?, Uri?, File?> {
         val resolver = appCtx.contentResolver
+        val finalAlbum = album.ifBlank { "Gurru Music" }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Audio.Media.TITLE, title)
                 put(MediaStore.Audio.Media.ARTIST, artist)
-                put(MediaStore.Audio.Media.ALBUM, "Gurru Music")
+                put(MediaStore.Audio.Media.ALBUM, finalAlbum)
                 put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
                 put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Gurru Music")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
@@ -685,6 +767,7 @@ object DownloadRepository {
                     put("artist",       t.artist)
                     put("durationSec",  t.durationSec)
                     put("thumbnailUrl", t.thumbnailUrl ?: "")
+                    put("album",        t.album)
                     put("localUri",     t.localUri ?: "")
                     put("localPath",    t.localPath ?: "")
                 })
@@ -709,6 +792,7 @@ object DownloadRepository {
                         artist          = obj.getString("artist"),
                         durationSec     = obj.getDouble("durationSec"),
                         thumbnailUrl    = obj.getString("thumbnailUrl").takeIf { it.isNotEmpty() },
+                        album           = obj.optString("album", ""),
                         progress        = 100,
                         status          = DownloadStatus.COMPLETED,
                         localUri        = obj.getString("localUri").takeIf { it.isNotEmpty() },

@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +48,8 @@ import coil.compose.AsyncImage
 import com.gurru.music.R
 import com.gurru.music.data.ArtistAlbum
 import com.gurru.music.data.DownloadStatus
+import com.gurru.music.data.YoutubeSearchResult
+import com.gurru.music.ui.components.AddToYoutubePlaylistDialog
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
@@ -74,8 +77,20 @@ fun ArtistScreen(
     val albumTracks by artistViewModel.albumTracks.collectAsState()
     val loadingAlbum by artistViewModel.loadingAlbum.collectAsState()
     val youtubeFavorites by youtubeViewModel.youtubeFavorites.collectAsState()
+    val youtubePlaylists by youtubeViewModel.youtubePlaylists.collectAsState()
     val favIds = remember(youtubeFavorites) {
         youtubeFavorites.mapTo(HashSet()) { it.videoId }
+    }
+    var playlistTargetTrack by remember { mutableStateOf<YoutubeSearchResult?>(null) }
+
+    playlistTargetTrack?.let { target ->
+        AddToYoutubePlaylistDialog(
+            item = target,
+            playlists = youtubePlaylists,
+            onAddTrack = { plId -> youtubeViewModel.addTrackToPlaylist(plId, target) },
+            onCreatePlaylist = { plName -> youtubeViewModel.createPlaylist(plName) },
+            onDismiss = { playlistTargetTrack = null }
+        )
     }
 
     val downloads by downloadsViewModel?.downloads?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
@@ -204,7 +219,8 @@ fun ArtistScreen(
                     activeDownloads = activeDownloads,
                     completedIds = completedIds,
                     favIds = favIds,
-                    onToggleFavorite = { r -> youtubeViewModel.toggleFavorite(r) }
+                    onToggleFavorite = { r -> youtubeViewModel.toggleFavorite(r) },
+                    onAddToPlaylist = { r -> playlistTargetTrack = r }
                 )
             } else {
                 // ── Top 10 + Álbumes ─────────────────────────────────────
@@ -272,7 +288,8 @@ fun ArtistScreen(
                                 downloadProgress = activeDownloads[result.videoId],
                                 isDownloaded = completedIds.contains(result.videoId),
                                 isFavorite = favIds.contains(result.videoId),
-                                onToggleFavorite = { youtubeViewModel.toggleFavorite(result) }
+                                onToggleFavorite = { youtubeViewModel.toggleFavorite(result) },
+                                onAddToPlaylist = { playlistTargetTrack = result }
                             )
                         }
                     } else {
@@ -296,7 +313,7 @@ fun ArtistScreen(
                     if (albums.isNotEmpty()) {
                         item {
                             Text(
-                                text = "Álbumes",
+                                text = "Álbumes (${albums.size})",
                                 color = theme.soft,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
@@ -342,7 +359,8 @@ private fun AlbumTracksList(
     activeDownloads: Map<String, Int>,
     completedIds: Set<String>,
     favIds: Set<String>,
-    onToggleFavorite: (com.gurru.music.data.YoutubeSearchResult) -> Unit
+    onToggleFavorite: (com.gurru.music.data.YoutubeSearchResult) -> Unit,
+    onAddToPlaylist: (com.gurru.music.data.YoutubeSearchResult) -> Unit
 ) {
     val theme = LocalGurruTheme.current
     LazyColumn(
@@ -456,7 +474,8 @@ private fun AlbumTracksList(
                     downloadProgress = activeDownloads[result.videoId],
                     isDownloaded = completedIds.contains(result.videoId),
                     isFavorite = favIds.contains(result.videoId),
-                    onToggleFavorite = { onToggleFavorite(result) }
+                    onToggleFavorite = { onToggleFavorite(result) },
+                    onAddToPlaylist = { onAddToPlaylist(result) }
                 )
             }
         }

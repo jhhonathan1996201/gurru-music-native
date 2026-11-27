@@ -15,5 +15,6 @@ data class Track(
     val audioUri: String,      // content:// URI del archivo (local) | URL del stream (youtube)
     val folder: String,        // carpeta del archivo (local) | "" (youtube)
     val origin: TrackOrigin = TrackOrigin.LOCAL,
-    val youtubeId: String? = null  // ID del video; solo cuando origin == YOUTUBE
+    val youtubeId: String? = null, // ID del video; solo cuando origin == YOUTUBE
+    val dateAddedSec: Long = 0L    // fecha de agregado/modificado (MediaStore) para ordenar por recientes
 )

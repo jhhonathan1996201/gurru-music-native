@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,16 +26,23 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +77,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.gurru.music.R
 import com.gurru.music.data.YoutubeSearchResult
+import com.gurru.music.ui.components.AddToYoutubePlaylistDialog
+import com.gurru.music.ui.components.CreatePlaylistDialog
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
@@ -91,11 +101,16 @@ fun YoutubeScreen(
     val searching   by viewModel.searching.collectAsState()
     val prepState   by viewModel.prepareState.collectAsState()
     val recents     by viewModel.recents.collectAsState()
+    val hideRecents by viewModel.hideRecents.collectAsState()
     val youtubeFavorites by viewModel.youtubeFavorites.collectAsState()
+    val youtubePlaylists by viewModel.youtubePlaylists.collectAsState()
     val favIds = remember(youtubeFavorites) {
         youtubeFavorites.mapTo(HashSet()) { it.videoId }
     }
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Buscar, 1 = Me gusta
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Buscar, 1 = Me gusta, 2 = Listas
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var playlistTargetTrack by remember { mutableStateOf<YoutubeSearchResult?>(null) }
 
     val downloads by downloadsViewModel?.downloads?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val activeDownloads = remember(downloads) {
@@ -106,8 +121,29 @@ fun YoutubeScreen(
         downloads.filter { it.status == DownloadStatus.COMPLETED }.map { it.videoId }.toSet()
     }
 
-    // Atrás borra la búsqueda (si hay una activa) en vez de salir
-    BackHandler(enabled = query.isNotBlank() || results.isNotEmpty()) {
+    if (showCreatePlaylist) {
+        CreatePlaylistDialog(
+            title = "Nueva playlist de YouTube",
+            onDismiss = { showCreatePlaylist = false },
+            onCreate = { name -> viewModel.createPlaylist(name) }
+        )
+    }
+
+    playlistTargetTrack?.let { target ->
+        AddToYoutubePlaylistDialog(
+            item = target,
+            playlists = youtubePlaylists,
+            onAddTrack = { plId -> viewModel.addTrackToPlaylist(plId, target) },
+            onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+            onDismiss = { playlistTargetTrack = null }
+        )
+    }
+
+    // Atrás: cierra playlist abierta o borra búsqueda activa
+    BackHandler(enabled = activeTab == 2 && selectedPlaylistId != null) {
+        selectedPlaylistId = null
+    }
+    BackHandler(enabled = (activeTab == 0) && (query.isNotBlank() || results.isNotEmpty())) {
         viewModel.clearSearch()
     }
 
@@ -211,26 +247,35 @@ fun YoutubeScreen(
                 }
             }
 
-            // ── Pestañas: Buscar | Me gusta ─────────────────────────────────
+            // ── Pestañas: Buscar | Me gusta | Listas ────────────────────────
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp, start = 12.dp, end = 12.dp)
             ) {
-                val tabs = listOf("Buscar", "Me gusta (${youtubeFavorites.size})")
+                val tabs = listOf(
+                    "Buscar",
+                    "Me gusta (${youtubeFavorites.size})",
+                    "Listas (${youtubePlaylists.size})"
+                )
                 tabs.forEachIndexed { idx, label ->
                     val selected = activeTab == idx
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { activeTab = idx },
+                            .clickable {
+                                activeTab = idx
+                                if (idx != 2) selectedPlaylistId = null
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
                             text = label,
-                            fontSize = 14.5.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (selected) Color.White else theme.soft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(top = 8.dp, bottom = 9.dp)
                         )
                         Box(
@@ -250,7 +295,233 @@ fun YoutubeScreen(
             )
 
             // ── Contenido según pestaña activa ──────────────────────────────
-            if (activeTab == 1) {
+            if (activeTab == 2) {
+                val openPlaylist = youtubePlaylists.firstOrNull { it.id == selectedPlaylistId }
+                if (openPlaylist != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { selectedPlaylistId = null }) {
+                                Icon(
+                                    imageVector = Icons.Default.ArrowBack,
+                                    contentDescription = "Atrás",
+                                    tint = Color.White
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = openPlaylist.name,
+                                    color = Color.White,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${openPlaylist.tracks.size} canciones",
+                                    color = theme.soft,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                            if (openPlaylist.tracks.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(theme.accent.copy(alpha = 0.16f))
+                                        .clickable { viewModel.playPlaylist(openPlaylist, 0, onOpenPlayer) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Reproducir",
+                                        color = theme.accent,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        if (openPlaylist.tracks.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Esta playlist está vacía. Usa el ícono + en cualquier canción para agregarla.",
+                                    color = theme.soft.copy(alpha = 0.7f),
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                itemsIndexed(openPlaylist.tracks, key = { _, it -> "pl-${openPlaylist.id}-${it.videoId}" }) { index, result ->
+                                    YoutubeTrackRow(
+                                        result           = result,
+                                        onClick          = { viewModel.playPlaylist(openPlaylist, index, onOpenPlayer) },
+                                        onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
+                                        downloadProgress = activeDownloads[result.videoId],
+                                        isDownloaded     = completedIds.contains(result.videoId),
+                                        isFavorite       = favIds.contains(result.videoId),
+                                        onToggleFavorite = { viewModel.toggleFavorite(result) },
+                                        onRemoveFromPlaylist = { viewModel.removeTrackFromPlaylist(openPlaylist.id, result.videoId) }
+                                    )
+                                }
+                                item { Spacer(modifier = Modifier.height(12.dp)) }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 6.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(theme.accent.copy(alpha = 0.16f))
+                                    .clickable { showCreatePlaylist = true }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Crear playlist",
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Crear playlist",
+                                    color = theme.accent,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (youtubePlaylists.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 36.dp, start = 16.dp, end = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Aún no tienes playlists de YouTube. Crea una para organizar tu música.",
+                                        color = theme.soft.copy(alpha = 0.7f),
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            items(youtubePlaylists, key = { it.id }) { pl ->
+                                val cover = pl.tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedPlaylistId = pl.id }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (cover != null) {
+                                        AsyncImage(
+                                            model = cover,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(GurruRowBackground)
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(theme.accent.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.QueueMusic,
+                                                contentDescription = null,
+                                                tint = theme.accent,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = pl.name,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${pl.tracks.size} canciones",
+                                            fontSize = 12.5.sp,
+                                            color = theme.soft
+                                        )
+                                    }
+                                    if (pl.tracks.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { viewModel.playPlaylist(pl, 0, onOpenPlayer) },
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .background(theme.accent, CircleShape)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = "Reproducir ${pl.name}",
+                                                tint = GurruBackground,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deletePlaylist(pl.id) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Eliminar playlist",
+                                            tint = theme.soft.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item { Spacer(modifier = Modifier.height(12.dp)) }
+                    }
+                }
+            } else if (activeTab == 1) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -318,7 +589,8 @@ fun YoutubeScreen(
                                 downloadProgress = activeDownloads[result.videoId],
                                 isDownloaded     = completedIds.contains(result.videoId),
                                 isFavorite       = true,
-                                onToggleFavorite = { viewModel.toggleFavorite(result) }
+                                onToggleFavorite = { viewModel.toggleFavorite(result) },
+                                onAddToPlaylist  = { playlistTargetTrack = result }
                             )
                         }
                     }
@@ -354,7 +626,8 @@ fun YoutubeScreen(
                             downloadProgress = activeDownloads[result.videoId],
                             isDownloaded     = completedIds.contains(result.videoId),
                             isFavorite       = favIds.contains(result.videoId),
-                            onToggleFavorite = { viewModel.toggleFavorite(result) }
+                            onToggleFavorite = { viewModel.toggleFavorite(result) },
+                            onAddToPlaylist  = { playlistTargetTrack = result }
                         )
                     }
                 } else if (query.isBlank()) {
@@ -391,30 +664,95 @@ fun YoutubeScreen(
                     }
                 }
 
-                // ── Recientes ───────────────────────────────────────────
+                // ── Recientes (con opción para esconder/mostrar) ────────
                 if (recents.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Escuchado recientemente",
-                            color = theme.soft,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 20.dp, bottom = 4.dp)
-                        )
-                    }
-                    items(recents, key = { "rec-${it.videoId}" }) { result ->
-                        YoutubeTrackRow(
-                            result           = result,
-                            onClick          = {
-                                // Los recientes NO se vuelven a agregar a recientes
-                                viewModel.play(result, fromSearch = false, onOpenPlayer = onOpenPlayer)
-                            },
-                            onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
-                            downloadProgress = activeDownloads[result.videoId],
-                            isDownloaded     = completedIds.contains(result.videoId),
-                            isFavorite       = favIds.contains(result.videoId),
-                            onToggleFavorite = { viewModel.toggleFavorite(result) }
-                        )
+                    if (hideRecents) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 20.dp),
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(GurruRowBackground)
+                                        .border(1.dp, theme.softBlue.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .clickable { viewModel.setHideRecents(false) }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Visibility,
+                                        contentDescription = "Mostrar escuchados recientes",
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Mostrar escuchados recientes (${recents.size})",
+                                        color = theme.soft,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 20.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Escuchado recientemente",
+                                    color = theme.soft,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(GurruRowBackground)
+                                        .clickable { viewModel.setHideRecents(true) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = "Esconder escuchados recientes",
+                                        tint = theme.soft,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Ocultar",
+                                        color = theme.soft,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        items(recents, key = { "rec-${it.videoId}" }) { result ->
+                            YoutubeTrackRow(
+                                result           = result,
+                                onClick          = {
+                                    // Los recientes NO se vuelven a agregar a recientes
+                                    viewModel.play(result, fromSearch = false, onOpenPlayer = onOpenPlayer)
+                                },
+                                onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
+                                downloadProgress = activeDownloads[result.videoId],
+                                isDownloaded     = completedIds.contains(result.videoId),
+                                isFavorite       = favIds.contains(result.videoId),
+                                onToggleFavorite = { viewModel.toggleFavorite(result) },
+                                onAddToPlaylist  = { playlistTargetTrack = result }
+                            )
+                        }
                     }
                 }
 
@@ -525,7 +863,9 @@ fun YoutubeTrackRow(
     downloadProgress: Int? = null,
     isDownloaded: Boolean = false,
     isFavorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null
+    onToggleFavorite: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null
 ) {
     val theme = LocalGurruTheme.current
     Row(
@@ -573,13 +913,43 @@ fun YoutubeTrackRow(
         if (onToggleFavorite != null) {
             IconButton(
                 onClick = onToggleFavorite,
-                modifier = Modifier.size(38.dp)
+                modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = if (isFavorite) "Quitar de Me gusta" else "Me gusta",
                     tint = if (isFavorite) Color(0xFFFF4D6D) else theme.soft.copy(alpha = 0.7f),
                     modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        // ── Botón de agregar a playlist ────────────────────────────────
+        if (onAddToPlaylist != null) {
+            IconButton(
+                onClick = onAddToPlaylist,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlaylistAdd,
+                    contentDescription = "Agregar a playlist",
+                    tint = theme.soft.copy(alpha = 0.8f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        // ── Botón de quitar de playlist ────────────────────────────────
+        if (onRemoveFromPlaylist != null) {
+            IconButton(
+                onClick = onRemoveFromPlaylist,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Quitar de playlist",
+                    tint = theme.soft.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

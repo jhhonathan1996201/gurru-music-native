@@ -4,17 +4,28 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gurru.music.data.FavoritesRepository
+import com.gurru.music.data.LibrarySortOrder
+import com.gurru.music.data.LocalPlaylist
 import com.gurru.music.data.LyricsCache
 import com.gurru.music.data.LyricsData
 import com.gurru.music.data.LyricsRepository
 import com.gurru.music.data.MediaStoreScanner
 import com.gurru.music.data.PlayCountRepository
+import com.gurru.music.data.PlaylistRepository
+import com.gurru.music.data.ThemeRepository
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
+import com.gurru.music.data.YoutubePlaylist
+import com.gurru.music.data.YoutubeRepository
+import com.gurru.music.data.YoutubeSearchResult
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /* Estado que comparten la Biblioteca y el Reproductor: la lista de
    canciones locales escaneadas, la búsqueda, el permiso de audio y todo
@@ -23,6 +34,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val scanner = MediaStoreScanner(application.applicationContext)
     private val playCounts = PlayCountRepository(application.applicationContext)
+    private val settingsRepo = ThemeRepository(application.applicationContext)
 
 
     val queue = PlayerManager.queue
@@ -38,6 +50,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     val localFavoriteIds = FavoritesRepository.localFavoriteIds
     val youtubeFavorites = FavoritesRepository.youtubeFavorites
+    val localPlaylists: StateFlow<List<LocalPlaylist>> = PlaylistRepository.localPlaylists
+    val youtubePlaylists: StateFlow<List<YoutubePlaylist>> = PlaylistRepository.youtubePlaylists
+    val sortOrder: StateFlow<LibrarySortOrder> = settingsRepo.librarySortOrder
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LibrarySortOrder.ALPHABETICAL)
+
+    private val _resolvedAlbumForTrack = MutableStateFlow<Pair<String, String>?>(null)
+    val resolvedAlbumForTrack: StateFlow<Pair<String, String>?> = _resolvedAlbumForTrack.asStateFlow()
 
     private val _tracks = MutableStateFlow<List<Track>>(emptyList())
     val tracks: StateFlow<List<Track>> = _tracks.asStateFlow()
@@ -113,6 +132,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         FavoritesRepository.init(application)
+        PlaylistRepository.init(application)
         if (_hasPermission.value) scanLibrary()
         // Cada vez que empieza una canción local distinta, suma 1 a su
         // contador (base de "Mezclas para ti"). El guardado evita contar
@@ -125,16 +145,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     playCounts.increment(track.id)
                 }
 
-                // Cargar letras y desfase guardado automáticamente cuando cambia la pista
+                // Cargar letras, desfase guardado y completar álbum en background si falta
                 if (track != null && track.id != currentLyricsTrackId) {
                     currentLyricsTrackId = track.id
                     _lyricsData.value = null
                     _lyricsOffsetMs.value = LyricsCache.getOffsetMs(track.artist, track.title)
+                    _resolvedAlbumForTrack.value = null
                     loadLyricsForCurrentTrack()
+                    if (track.origin == TrackOrigin.YOUTUBE && track.album.isBlank()) {
+                        launch(Dispatchers.IO) {
+                            val meta = YoutubeRepository.resolveTrackMetadata(
+                                videoId = track.youtubeId.orEmpty(),
+                                title = track.title,
+                                artist = track.artist
+                            )
+                            if (meta != null && meta.album.isNotBlank() && currentTrack.value?.id == track.id) {
+                                _resolvedAlbumForTrack.value = track.id to meta.album
+                            }
+                        }
+                    }
                 } else if (track == null) {
                     currentLyricsTrackId = null
                     _lyricsData.value = null
                     _lyricsOffsetMs.value = 0L
+                    _resolvedAlbumForTrack.value = null
                 }
             }
         }
@@ -219,4 +253,63 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun setTempo(speed: Float) = PlayerManager.setTempo(speed)
     fun toggleFavorite(track: Track): Boolean = FavoritesRepository.toggleTrackFavorite(track)
     fun toggleLocalFavorite(trackId: String): Boolean = FavoritesRepository.toggleLocalFavorite(trackId)
+
+    fun setSortOrder(order: LibrarySortOrder) {
+        viewModelScope.launch { settingsRepo.setLibrarySortOrder(order) }
+    }
+
+    fun createLocalPlaylist(name: String): LocalPlaylist? =
+        PlaylistRepository.createLocalPlaylist(name)
+
+    fun deleteLocalPlaylist(playlistId: String) =
+        PlaylistRepository.deleteLocalPlaylist(playlistId)
+
+    fun renameLocalPlaylist(playlistId: String, newName: String) =
+        PlaylistRepository.renameLocalPlaylist(playlistId, newName)
+
+    fun addTrackToLocalPlaylist(playlistId: String, trackId: String): Boolean =
+        PlaylistRepository.addTrackToLocalPlaylist(playlistId, trackId)
+
+    fun removeTrackFromLocalPlaylist(playlistId: String, trackId: String) =
+        PlaylistRepository.removeTrackFromLocalPlaylist(playlistId, trackId)
+
+    fun createYoutubePlaylist(name: String): YoutubePlaylist? =
+        PlaylistRepository.createYoutubePlaylist(name)
+
+    fun addTrackToYoutubePlaylist(playlistId: String, track: Track): Boolean {
+        val vid = track.youtubeId ?: return false
+        return PlaylistRepository.addTrackToYoutubePlaylist(
+            playlistId,
+            YoutubeSearchResult(
+                videoId = vid,
+                title = track.title,
+                artist = track.artist,
+                durationSec = track.durationSec,
+                thumbnailUrl = track.artUri,
+                album = effectiveAlbum(track)
+            )
+        )
+    }
+
+    fun effectiveAlbum(track: Track): String {
+        if (track.album.isNotBlank()) return track.album
+        val resolved = _resolvedAlbumForTrack.value
+        return if (resolved != null && resolved.first == track.id) resolved.second else ""
+    }
+
+    suspend fun resolveAlbumForNavigation(track: Track): String? {
+        val known = effectiveAlbum(track)
+        if (known.isNotBlank()) return known
+        if (track.origin != TrackOrigin.YOUTUBE) return null
+        val meta = withContext(Dispatchers.IO) {
+            YoutubeRepository.resolveTrackMetadata(
+                videoId = track.youtubeId.orEmpty(),
+                title = track.title,
+                artist = track.artist
+            )
+        }
+        val alb = meta?.album?.takeIf { it.isNotBlank() } ?: return null
+        _resolvedAlbumForTrack.value = track.id to alb
+        return alb
+    }
 }

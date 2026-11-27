@@ -44,7 +44,7 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
             id          = "download-${task.videoId}",
             title       = task.title,
             artist      = task.artist,
-            album       = "Gurru Music",
+            album       = task.album.ifBlank { "Gurru Music" },
             durationSec = task.durationSec,
             artUri      = task.thumbnailUrl,
             audioUri    = uri,

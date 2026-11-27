@@ -5,8 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gurru.music.data.ArtistCardData
 import com.gurru.music.data.FavoritesRepository
+import com.gurru.music.data.PlaylistRepository
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
+import com.gurru.music.data.YoutubePlaylist
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.data.normalizeForMatch
 import com.gurru.music.data.YoutubeSearchResult
@@ -44,7 +46,11 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     private val _recents = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
     val recents: StateFlow<List<YoutubeSearchResult>> = _recents.asStateFlow()
 
+    private val _hideRecents = MutableStateFlow(false)
+    val hideRecents: StateFlow<Boolean> = _hideRecents.asStateFlow()
+
     val youtubeFavorites: StateFlow<List<YoutubeSearchResult>> = FavoritesRepository.youtubeFavorites
+    val youtubePlaylists: StateFlow<List<YoutubePlaylist>> = PlaylistRepository.youtubePlaylists
 
     /* Tarjeta del artista oficial para la búsqueda */
     private val _artistCard = MutableStateFlow<ArtistCardData?>(null)
@@ -60,13 +66,15 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     init {
         YoutubeRepository.init(application)
         FavoritesRepository.init(application)
+        PlaylistRepository.init(application)
 
-        // Restaurar la última búsqueda y los recientes al inicio
+        // Restaurar la última búsqueda, los recientes y la preferencia de visibilidad al inicio
         viewModelScope.launch {
             val (q, r) = YoutubeRepository.getLastSearch()
             _query.value   = q
             _results.value = r
             _recents.value = YoutubeRepository.getRecents()
+            _hideRecents.value = YoutubeRepository.getHideRecents()
             val card = if (q.isNotBlank()) withContext(Dispatchers.IO) {
                 YoutubeRepository.getArtistInfo(q)
             } ?: computeSuggestedArtistCard(r, q) else null
@@ -169,15 +177,48 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     fun toggleFavorite(result: YoutubeSearchResult): Boolean =
         FavoritesRepository.toggleYoutubeFavorite(result)
 
-    /* Reproduce la playlist de favoritos de YouTube desde la posición indicada.
+    fun setHideRecents(hide: Boolean) {
+        _hideRecents.value = hide
+        viewModelScope.launch(Dispatchers.IO) {
+            YoutubeRepository.setHideRecents(hide)
+        }
+    }
+
+    fun toggleHideRecents() = setHideRecents(!_hideRecents.value)
+
+    fun createPlaylist(name: String): YoutubePlaylist? =
+        PlaylistRepository.createYoutubePlaylist(name)
+
+    fun deletePlaylist(playlistId: String) =
+        PlaylistRepository.deleteYoutubePlaylist(playlistId)
+
+    fun renamePlaylist(playlistId: String, newName: String) =
+        PlaylistRepository.renameYoutubePlaylist(playlistId, newName)
+
+    fun addTrackToPlaylist(playlistId: String, result: YoutubeSearchResult): Boolean =
+        PlaylistRepository.addTrackToYoutubePlaylist(playlistId, result)
+
+    fun removeTrackFromPlaylist(playlistId: String, videoId: String) =
+        PlaylistRepository.removeTrackFromYoutubePlaylist(playlistId, videoId)
+
+    fun playFavorites(startIndex: Int = 0, onOpenPlayer: () -> Unit) =
+        playYoutubeList(youtubeFavorites.value, startIndex, onOpenPlayer)
+
+    fun playPlaylist(playlist: YoutubePlaylist, startIndex: Int = 0, onOpenPlayer: () -> Unit) =
+        playYoutubeList(playlist.tracks, startIndex, onOpenPlayer)
+
+    /* Reproduce una lista de YouTube desde la posición indicada.
        Resuelve al instante la canción elegida y encola toda la lista. */
-    fun playFavorites(startIndex: Int = 0, onOpenPlayer: () -> Unit) {
-        val favs = youtubeFavorites.value
-        if (favs.isEmpty() || startIndex !in favs.indices) return
+    private fun playYoutubeList(
+        items: List<YoutubeSearchResult>,
+        startIndex: Int,
+        onOpenPlayer: () -> Unit
+    ) {
+        if (items.isEmpty() || startIndex !in items.indices) return
         viewModelScope.launch {
             _prepareState.value = PrepareState.Preparing
             try {
-                val fullQueue = favs.map { res ->
+                val fullQueue = items.map { res ->
                     Track(
                         id = "youtube-${res.videoId}",
                         title = res.title,
@@ -191,7 +232,7 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
                         youtubeId = res.videoId
                     )
                 }
-                val target = favs[startIndex]
+                val target = items[startIndex]
                 val url = withContext(Dispatchers.IO) {
                     YoutubeRepository.getStreamUrl(target.videoId)
                 }
@@ -203,17 +244,17 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
                 onOpenPlayer()
 
                 withContext(Dispatchers.IO) {
-                    val nextEnd = minOf(startIndex + 3, favs.size)
+                    val nextEnd = minOf(startIndex + 3, items.size)
                     for (i in (startIndex + 1) until nextEnd) {
                         try {
-                            YoutubeRepository.prefetch(favs[i].videoId)
+                            YoutubeRepository.prefetch(items[i].videoId)
                         } catch (_: Exception) { }
                     }
                 }
             } catch (e: Exception) {
                 _prepareState.value = PrepareState.Error(
                     message = e.message ?: "Error desconocido",
-                    result = favs[startIndex]
+                    result = items[startIndex]
                 )
             }
         }

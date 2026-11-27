@@ -13,10 +13,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -32,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -67,11 +68,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.gurru.music.data.DownloadStatus
 import com.gurru.music.data.LyricsData
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeSearchResult
+import com.gurru.music.ui.components.AddToLocalPlaylistDialog
+import com.gurru.music.ui.components.AddToYoutubePlaylistDialog
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,7 +106,7 @@ import kotlin.math.roundToInt
    progreso con seek, controles (anterior, play/pausa, siguiente,
    aleatorio, repetir) y la cola "A continuación" con la canción que
    suena marcada; tocar una de la cola salta a ella. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     viewModel: PlayerViewModel,
@@ -110,6 +115,7 @@ fun PlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
+    val scope = rememberCoroutineScope()
     val track by viewModel.currentTrack.collectAsState()
     val queue by viewModel.queue.collectAsState()
     val currentIndex by viewModel.currentIndex.collectAsState()
@@ -121,8 +127,17 @@ fun PlayerScreen(
     val mixMode by viewModel.mixMode.collectAsState()
     val tempo by viewModel.tempo.collectAsState()
 
+    val lyricsData by viewModel.lyricsData.collectAsState()
+    val loadingLyrics by viewModel.loadingLyrics.collectAsState()
+    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsState()
     val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
     val youtubeFavorites by viewModel.youtubeFavorites.collectAsState()
+    val localPlaylists by viewModel.localPlaylists.collectAsState()
+    val youtubePlaylists by viewModel.youtubePlaylists.collectAsState()
+    val resolvedAlbumPair by viewModel.resolvedAlbumForTrack.collectAsState()
+    val displayAlbum = remember(track, resolvedAlbumPair) {
+        track?.let { viewModel.effectiveAlbum(it) } ?: ""
+    }
     val isFavorite = remember(track, localFavoriteIds, youtubeFavorites) {
         val current = track ?: return@remember false
         when (current.origin) {
@@ -132,11 +147,37 @@ fun PlayerScreen(
             } ?: false
         }
     }
-
-    val lyricsData by viewModel.lyricsData.collectAsState()
-    val loadingLyrics by viewModel.loadingLyrics.collectAsState()
-    val lyricsOffsetMs by viewModel.lyricsOffsetMs.collectAsState()
     var showLyrics by remember { mutableStateOf(false) }
+    var showAddToPlaylist by remember { mutableStateOf(false) }
+    var resolvingAlbum by remember { mutableStateOf(false) }
+
+    if (showAddToPlaylist && track != null) {
+        val activeTrack = track!!
+        if (activeTrack.origin == TrackOrigin.LOCAL) {
+            AddToLocalPlaylistDialog(
+                track = activeTrack,
+                playlists = localPlaylists,
+                onAddTrack = { plId -> viewModel.addTrackToLocalPlaylist(plId, activeTrack.id) },
+                onCreatePlaylist = { name -> viewModel.createLocalPlaylist(name) },
+                onDismiss = { showAddToPlaylist = false }
+            )
+        } else if (activeTrack.youtubeId != null) {
+            AddToYoutubePlaylistDialog(
+                item = YoutubeSearchResult(
+                    videoId = activeTrack.youtubeId,
+                    title = activeTrack.title,
+                    artist = activeTrack.artist,
+                    durationSec = activeTrack.durationSec,
+                    thumbnailUrl = activeTrack.artUri,
+                    album = displayAlbum
+                ),
+                playlists = youtubePlaylists,
+                onAddTrack = { plId -> viewModel.addTrackToYoutubePlaylist(plId, activeTrack) },
+                onCreatePlaylist = { name -> viewModel.createYoutubePlaylist(name) },
+                onDismiss = { showAddToPlaylist = false }
+            )
+        }
+    }
 
     /* Descarga de la canción que suena (solo online): se observa la lista
        de descargas para mostrar Descargar / % / Descargada. */
@@ -289,14 +330,44 @@ fun PlayerScreen(
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
+        val activeTrack = track
+        val canOpenAlbum = activeTrack != null && onGoToAlbum != null &&
+            (displayAlbum.isNotBlank() || activeTrack.origin == TrackOrigin.YOUTUBE)
+        val openAlbumAction: () -> Unit = {
+            if (activeTrack != null && onGoToAlbum != null && !resolvingAlbum) {
+                if (displayAlbum.isNotBlank()) {
+                    onGoToAlbum(activeTrack.copy(album = displayAlbum))
+                } else if (activeTrack.origin == TrackOrigin.YOUTUBE) {
+                    resolvingAlbum = true
+                    scope.launch {
+                        val resolved = viewModel.resolveAlbumForNavigation(activeTrack)
+                        resolvingAlbum = false
+                        if (!resolved.isNullOrBlank()) {
+                            onGoToAlbum(activeTrack.copy(album = resolved))
+                        } else {
+                            // Si no se encontró álbum exacto, abrir página del artista donde están sus álbumes
+                            onGoToAlbum(activeTrack.copy(album = ""))
+                        }
+                    }
+                }
+            }
+        }
         Text(
-            text = track?.album ?: "",
+            text = when {
+                displayAlbum.isNotBlank() && canOpenAlbum -> "$displayAlbum ›"
+                displayAlbum.isNotBlank() -> displayAlbum
+                canOpenAlbum -> "Ir al álbum ›"
+                else -> ""
+            },
             fontSize = 13.sp,
-            color = theme.soft,
+            color = if (canOpenAlbum) theme.accent else theme.soft,
+            fontWeight = if (canOpenAlbum) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (canOpenAlbum) Modifier.clickable { openAlbumAction() } else Modifier)
         )
 
         Row(
@@ -406,27 +477,24 @@ fun PlayerScreen(
             }
         }
 
-        /* ── Acciones: Letras / Carátula + Descargar (online) ──
-           El botón de letra está aquí, junto a los controles, para que
-           se alcance fácil con el pulgar; antes estaba arriba, chico.
-           El de descarga solo aparece cuando la canción es de YouTube. */
-        Row(
+        /* ── Acciones: Me gusta, Letras, Playlist, Descargar e Ir al álbum ──
+           FlowRow envuelve los botones en 1 o 2 filas centradas para que
+           ninguna acción quede oculta fuera de la pantalla. */
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(top = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // Botón Me gusta (Local y YouTube)
-            if (track != null) {
-                val activeTrack = track!!
+            if (activeTrack != null) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (isFavorite) Color(0xFFFF4D6D).copy(alpha = 0.22f) else GurruRowBackground)
                         .clickable { viewModel.toggleFavorite(activeTrack) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -435,15 +503,14 @@ fun PlayerScreen(
                         tint = if (isFavorite) Color(0xFFFF4D6D) else theme.accent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "Me gusta",
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isFavorite) Color(0xFFFF4D6D) else Color.White
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
             }
 
             // Botón Letras / Carátula
@@ -457,7 +524,7 @@ fun PlayerScreen(
                             viewModel.loadLyricsForCurrentTrack()
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -466,25 +533,50 @@ fun PlayerScreen(
                     tint = if (showLyrics) GurruBackground else theme.accent,
                     modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = if (showLyrics) "Carátula" else "Letras",
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (showLyrics) GurruBackground else Color.White
                 )
             }
 
+            // Botón Agregar a playlist (Local y YouTube)
+            if (activeTrack != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(GurruRowBackground)
+                        .clickable { showAddToPlaylist = true }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlaylistAdd,
+                        contentDescription = "Agregar a playlist",
+                        tint = theme.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Playlist",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+
             // Botón Descargar (solo canciones online de YouTube)
             if (isOnline) {
-                Spacer(modifier = Modifier.width(10.dp))
                 when {
                     downloadProgress != null -> {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(GurruRowBackground)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircularProgressIndicator(
@@ -493,10 +585,10 @@ fun PlayerScreen(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Descargando $downloadProgress%",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -507,7 +599,7 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(GurruRowBackground)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -516,10 +608,10 @@ fun PlayerScreen(
                                 tint = Color(0xFF00E676),
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Descargada",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -540,12 +632,13 @@ fun PlayerScreen(
                                                 title = t.title,
                                                 artist = t.artist,
                                                 durationSec = t.durationSec,
-                                                thumbnailUrl = t.artUri
+                                                thumbnailUrl = t.artUri,
+                                                album = displayAlbum
                                             )
                                         )
                                     }
                                 }
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -554,10 +647,10 @@ fun PlayerScreen(
                                 tint = theme.accent,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = "Descargar",
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
@@ -565,28 +658,35 @@ fun PlayerScreen(
                     }
                 }
             }
-            // Botón Ir al álbum: visible en Biblioteca y YouTube solo cuando hay álbum disponible
-            val currentTrack = track
-            if (currentTrack != null && currentTrack.album.isNotBlank() && onGoToAlbum != null) {
-                Spacer(modifier = Modifier.width(10.dp))
+
+            // Botón Ir al álbum
+            if (canOpenAlbum) {
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(GurruRowBackground)
-                        .clickable { onGoToAlbum(currentTrack) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .clickable { openAlbumAction() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Album,
-                        contentDescription = "Ir al álbum",
-                        tint = theme.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    if (resolvingAlbum) {
+                        CircularProgressIndicator(
+                            color = theme.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Album,
+                            contentDescription = "Ir al álbum",
+                            tint = theme.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "Álbum",
-                        fontSize = 13.sp,
+                        text = "Ir al álbum",
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )

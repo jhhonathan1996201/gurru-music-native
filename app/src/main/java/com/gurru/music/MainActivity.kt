@@ -128,17 +128,18 @@ fun GurruApp() {
                             viewModel = playerViewModel,
                             downloadsViewModel = downloadsViewModel,
                             onGoToAlbum = { track ->
-                                if (track.album.isNotBlank()) {
-                                    if (track.origin == com.gurru.music.data.TrackOrigin.LOCAL) {
+                                if (track.origin == com.gurru.music.data.TrackOrigin.LOCAL) {
+                                    if (track.album.isNotBlank()) {
                                         playerViewModel.requestLibraryAlbum(track.album)
                                         navController.navigate("library") {
                                             popUpTo("library") { inclusive = false }
                                             launchSingleTop = true
                                         }
-                                    } else {
-                                        artistViewModel.load(track.artist, targetAlbum = track.album)
-                                        navController.navigate("artist/${Uri.encode(track.artist)}")
                                     }
+                                } else {
+                                    val targetArtist = track.artist.ifBlank { return@PlayerScreen }
+                                    artistViewModel.load(targetArtist, targetAlbum = track.album.takeIf { it.isNotBlank() })
+                                    navController.navigate("artist/${Uri.encode(targetArtist)}")
                                 }
                             }
                         )
@@ -146,7 +147,8 @@ fun GurruApp() {
                     composable("settings") {
                         SettingsScreen(
                             viewModel = settingsViewModel,
-                            playerViewModel = playerViewModel
+                            playerViewModel = playerViewModel,
+                            youtubeViewModel = youtubeViewModel
                         )
                     }
                     composable("mixes") {

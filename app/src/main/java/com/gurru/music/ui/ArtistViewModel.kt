@@ -51,6 +51,8 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
     val loadingAlbum: StateFlow<Boolean> = _loadingAlbum.asStateFlow()
 
     private var loadedArtist = ""
+    private var pendingTargetAlbum: String? = null
+    private var loadJob: kotlinx.coroutines.Job? = null
 
     init {
         YoutubeRepository.init(application)
@@ -58,35 +60,50 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
 
     /* Carga el top 10, los álbumes y la información del artista.
        Si se indica targetAlbum, abre automáticamente ese álbum al terminar. */
-    fun load(artist: String, targetAlbum: String? = null) {
+    fun load(artist: String, targetAlbum: String? = null, browseId: String? = null) {
         val name = artist.trim()
         if (name.isEmpty()) return
-        if (name == loadedArtist && _topSongs.value.isNotEmpty()) {
-            if (!targetAlbum.isNullOrBlank()) {
-                selectAlbumByName(targetAlbum)
+
+        if (!targetAlbum.isNullOrBlank()) {
+            pendingTargetAlbum = targetAlbum
+        }
+
+        val sameArtist = name.equals(loadedArtist, ignoreCase = true)
+        val alreadyHasDataOrLoading = loadJob?.isActive == true || _topSongs.value.isNotEmpty() || _albums.value.isNotEmpty()
+        if (sameArtist && alreadyHasDataOrLoading) {
+            if (!_loading.value && !pendingTargetAlbum.isNullOrBlank()) {
+                selectAlbumByName(pendingTargetAlbum!!)
+                pendingTargetAlbum = null
             }
             return
         }
+
+        loadJob?.cancel()
         loadedArtist = name
         _artistName.value = name
         _selectedAlbum.value = null
         _albumTracks.value = emptyList()
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             _loading.value = true
             try {
                 val card = ArtistRepository.getArtistCard(name)
                 _artistCard.value = card
-                val songs = ArtistRepository.getTopSongs(name)
-                val albums = ArtistRepository.getAlbums(name)
+                val effectiveBrowseId = card?.browseId ?: browseId
+                val songsDeferred = async { ArtistRepository.getTopSongs(name) }
+                val albumsDeferred = async { ArtistRepository.getAlbums(name, effectiveBrowseId) }
+                val songs = songsDeferred.await()
+                val albums = albumsDeferred.await()
                 _topSongs.value = songs
                 _albums.value = albums
-                if (!targetAlbum.isNullOrBlank()) {
-                    val normTarget = com.gurru.music.data.normalizeForMatch(targetAlbum)
+                val target = targetAlbum ?: pendingTargetAlbum
+                if (!target.isNullOrBlank()) {
+                    val normTarget = com.gurru.music.data.normalizeForMatch(target)
                     val match = albums.firstOrNull {
                         val n = com.gurru.music.data.normalizeForMatch(it.name)
                         n == normTarget || n.contains(normTarget) || normTarget.contains(n)
                     }
                     if (match != null) {
+                        pendingTargetAlbum = null
                         selectAlbum(match)
                     }
                 }
@@ -142,7 +159,7 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
                         id = "youtube-${res.videoId}",
                         title = res.title,
                         artist = if (res.artist.isNotBlank() && res.artist != "Desconocido") res.artist else album.artistName,
-                        album = album.name,
+                        album = if (album.name.startsWith("Top 10 - ")) res.album else album.name,
                         durationSec = res.durationSec,
                         artUri = res.thumbnailUrl ?: album.artworkUrl,
                         audioUri = "", // Se resuelve al reproducir
@@ -200,7 +217,7 @@ class ArtistViewModel(application: Application) : AndroidViewModel(application) 
                         id = "youtube-${res.videoId}",
                         title = res.title,
                         artist = res.artist.ifBlank { _artistName.value },
-                        album = "",
+                        album = res.album,
                         durationSec = res.durationSec,
                         artUri = res.thumbnailUrl,
                         audioUri = "",

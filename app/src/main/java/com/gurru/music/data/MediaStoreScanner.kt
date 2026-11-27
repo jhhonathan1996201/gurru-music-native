@@ -40,7 +40,9 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.DISPLAY_NAME,
-            MediaStore.Audio.Media.DATA
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED
         )
         /* Música marcada como tal, o audios largos aunque no estén
            marcados (algunos MP3 no traen IS_MUSIC). Los tonos y sonidos
@@ -61,6 +63,8 @@ class MediaStoreScanner(private val context: Context) {
             val iDur = it.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val iName = it.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             val iPath = it.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val iDateAdded = it.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+            val iDateModified = it.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             while (it.moveToNext()) {
                 val id = if (iId >= 0) it.getLong(iId) else -1L
                 if (id < 0) continue
@@ -99,6 +103,9 @@ class MediaStoreScanner(private val context: Context) {
                 val album = if (iAlbum >= 0) it.getString(iAlbum) ?: "" else ""
                 val albumId = if (iAlbumId >= 0) it.getLong(iAlbumId) else -1L
                 val durMs = if (iDur >= 0) it.getLong(iDur) else 0L
+                val dateAdded = if (iDateAdded >= 0) it.getLong(iDateAdded) else 0L
+                val dateModified = if (iDateModified >= 0) it.getLong(iDateModified) else 0L
+                val addedSec = maxOf(dateAdded, dateModified)
                 val artUri = if (albumId > 0) {
                     ContentUris.withAppendedId(
                         android.net.Uri.parse("content://media/external/audio/albumart"),
@@ -114,7 +121,8 @@ class MediaStoreScanner(private val context: Context) {
                         durationSec = durMs / 1000.0,
                         artUri = artUri,
                         audioUri = ContentUris.withAppendedId(collection, id).toString(),
-                        folder = folder
+                        folder = folder,
+                        dateAddedSec = addedSec
                     )
                 )
             }
