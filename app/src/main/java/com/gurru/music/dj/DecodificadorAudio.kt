@@ -165,7 +165,7 @@ object DecodificadorAudio {
             val frac = pos - idx
             val a = pcmOrigen[idx]
             val b = pcmOrigen[(idx + 1).coerceAtMost(totalOrigen - 1)]
-            destino[i] = (a + (b - a) * frac).toFloat()
+            destino[i] = a + (b - a) * frac.toFloat()
         }
         return destino
     }

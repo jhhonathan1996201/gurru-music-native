@@ -71,7 +71,7 @@ class DetectorRitmo(private val sampleRate: Int) {
         val media = envolvente.average()
         var energiaCero = 0.0
         for (v in envolvente) {
-            val centrado = v - media
+            val centrado = v.toDouble() - media
             energiaCero += centrado * centrado
         }
         energiaCero /= n
@@ -86,7 +86,7 @@ class DetectorRitmo(private val sampleRate: Int) {
         for (lag in MIN_LAG_PASOS..maxLag) {
             var suma = 0.0
             for (i in 0 until n - lag) {
-                suma += (envolvente[i] - media) * (envolvente[i + lag] - media)
+                suma += (envolvente[i].toDouble() - media) * (envolvente[i + lag].toDouble() - media)
             }
             correlacion[lag] = suma / n / energiaCero
         }
@@ -115,8 +115,8 @@ class DetectorRitmo(private val sampleRate: Int) {
         /* La fase se afina con un peine: se prueba cada periodo
            cercano y cada desplazamiento, y se queda el que más
            energía de onsets junta sobre la parrilla. */
-        val (periodo, desfase) = refinarPeriodoYFase(envolvente, 60_000.0 / bpmGrueso / pasoMs)
-        val bpm = (60_000.0 / (periodo * pasoMs)).toFloat()
+        val (periodo, desfase) = refinarPeriodoYFase(envolvente, 60_000.0 / bpmGrueso / pasoMs.toDouble())
+        val bpm = (60_000.0 / (periodo * pasoMs.toDouble())).toFloat()
         if (bpm <= 0f || !bpm.isFinite()) return RitmoGrid.NINGUNO
 
         /* La confianza mezcla qué tan periódica es la envolvente con
@@ -150,8 +150,8 @@ class DetectorRitmo(private val sampleRate: Int) {
         var mediaGraves = 0.0
         var mediaTotal = 0.0
         for (i in 0 until n) {
-            mediaGraves += onsetsGraves[i]
-            mediaTotal += onsetsTotal[i]
+            mediaGraves += onsetsGraves[i].toDouble()
+            mediaTotal += onsetsTotal[i].toDouble()
         }
         mediaGraves /= n
         mediaTotal /= n
@@ -159,7 +159,7 @@ class DetectorRitmo(private val sampleRate: Int) {
         val pesoTotal = if (mediaTotal > 1e-9) PESO_TOTAL / mediaTotal else 0.0
         if (pesoGraves == 0.0 && pesoTotal == 0.0) return FloatArray(0)
         return FloatArray(n) { i ->
-            (onsetsGraves[i] * pesoGraves + onsetsTotal[i] * pesoTotal).toFloat()
+            onsetsGraves[i] * pesoGraves.toFloat() + onsetsTotal[i] * pesoTotal.toFloat()
         }
     }
 
@@ -185,19 +185,19 @@ class DetectorRitmo(private val sampleRate: Int) {
             for (k in -RADIO_SUAVIZADO..RADIO_SUAVIZADO) {
                 val j = i + k
                 if (j in 0 until n) {
-                    suma += rmsTotal[j]
+                    suma += rmsTotal[j].toDouble()
                     cuenta++
                 }
             }
             nivel[i] = (suma / cuenta).toFloat()
         }
         var mediaNivel = 0.0
-        for (v in nivel) mediaNivel += v
+        for (v in nivel) mediaNivel += v.toDouble()
         mediaNivel /= n
         if (mediaNivel <= 1e-9) return 0.0
         var saltos = 0
         for (i in 1 until n) {
-            if ((nivel[i] - nivel[i - 1]) / mediaNivel > UMBRAL_SALTO) saltos++
+            if ((nivel[i] - nivel[i - 1]).toDouble() / mediaNivel > UMBRAL_SALTO) saltos++
         }
         return saltos.toDouble() / n
     }
@@ -218,7 +218,7 @@ class DetectorRitmo(private val sampleRate: Int) {
                 var golpes = 0
                 var pos = desfase.toDouble()
                 while (pos < envolvente.size) {
-                    energia += envolvente[pos.roundToInt().coerceAtMost(envolvente.size - 1)]
+                    energia += envolvente[pos.roundToInt().coerceAtMost(envolvente.size - 1)].toDouble()
                     golpes++
                     pos += periodo
                 }
@@ -245,7 +245,7 @@ class DetectorRitmo(private val sampleRate: Int) {
         return if (abs(delta) > 1.0) lag.toDouble() else lag + delta
     }
 
-    private fun lagABpm(lag: Double): Double = 60_000.0 / (lag * pasoMs)
+    private fun lagABpm(lag: Double): Double = 60_000.0 / (lag * pasoMs.toDouble())
 
     /* Preferencia suave por tempos cercanos a 120 BPM (gaussiana en
        octavas): solo desempata entre lecturas emparentadas, nunca

@@ -21,8 +21,8 @@ data class RitmoGrid(
     fun golpeEnODespuesDe(posicionMs: Long): Float {
         val golpe = golpeMs
         if (golpe <= 0f) return posicionMs.toFloat()
-        val golpes = ceil((posicionMs - primerGolpeMs) / golpe.toDouble())
-        return primerGolpeMs + (golpes * golpe).toFloat()
+        val golpes = ceil((posicionMs.toDouble() - primerGolpeMs.toDouble()) / golpe.toDouble())
+        return primerGolpeMs + (golpes.toFloat() * golpe)
     }
 
     /* El inicio de frase (16 golpes) en o antes de esta posición (ms).
@@ -31,8 +31,8 @@ data class RitmoGrid(
     fun fraseEnOAntesDe(posicionMs: Long, golpesPorFrase: Int = GOLPES_POR_FRASE): Float {
         val frase = golpeMs * golpesPorFrase
         if (frase <= 0f) return posicionMs.toFloat()
-        val frases = floor((posicionMs - primerGolpeMs) / frase.toDouble())
-        return primerGolpeMs + (frases * frase).toFloat()
+        val frases = floor((posicionMs.toDouble() - primerGolpeMs.toDouble()) / frase.toDouble())
+        return primerGolpeMs + (frases.toFloat() * frase)
     }
 
     companion object {
