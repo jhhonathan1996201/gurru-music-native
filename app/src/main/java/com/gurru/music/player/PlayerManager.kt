@@ -18,6 +18,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeRepository
+import com.gurru.music.dj.AnalizadorDj
+import com.gurru.music.dj.PlanMezcla
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +55,16 @@ enum class RepeatMode { OFF, ALL, ONE }
    onActivePlayerChanged. El tempo se ajusta con PlaybackParameters
    (velocidad con pitch en 1.0: Sonic estira el tiempo sin cambiar
    el tono) y se aplica a los dos para que el que entra ya venga al
-   tempo. */
+   tempo.
+   Auto-DJ Fase 2 (beatmatch, solo mezclas con la opción prendida):
+   mientras suena la mezcla, AnalizadorDj analiza en segundo plano el
+   ritmo de las canciones (BPM + primer golpe, guardado en disco).
+   Al llegar el cambio, PlanMezcla decide el nivel: si el ritmo es
+   claro y el tempo se iguala estirando 6 % o menos, la entrante
+   arranca en su primer golpe, al tempo igualado, y el cruce cae en
+   un límite de frase de la saliente; si no, crossfade normal. Cuando
+   la entrante venía acelerada, su velocidad vuelve poco a poco al
+   tempo del usuario después del cruce. */
 @OptIn(UnstableApi::class)
 object PlayerManager {
 
@@ -123,6 +134,20 @@ object PlayerManager {
     private var crossfadeJob: Job? = null
     private var crossfadeInProgress = false
     private var fadingOutPlayer: ExoPlayer? = null
+
+    /* ── Auto-DJ Fase 2 (beatmatch) ─────────────────────────────────── */
+    private val _beatmatch = MutableStateFlow(true)
+    val beatmatch: StateFlow<Boolean> = _beatmatch.asStateFlow()
+
+    /* Analiza el ritmo de las canciones de la mezcla en segundo plano
+       (BPM + primer golpe, con caché en disco). Se crea perezoso para
+       no tocar nada fuera de las mezclas. */
+    private val djAnalyzer: AnalizadorDj by lazy { AnalizadorDj(appContext) }
+    private var djJob: Job? = null
+
+    /* Rampa que devuelve la velocidad al tempo del usuario después de
+       un cruce con beatmatch. El usuario la cancela al mover el tempo. */
+    private var rampJob: Job? = null
 
     /* MusicService lo pone para que la sesión (notificación) siga al
        reproductor que suena cuando el crossfade cambia el principal. */
@@ -231,7 +256,12 @@ object PlayerManager {
         crossfadeJob = null
         crossfadeInProgress = false
         fadingOutPlayer = null
+        djJob?.cancel()
+        djJob = null
+        rampJob?.cancel()
+        rampJob = null
         _mixMode.value = false
+        _beatmatch.value = false
         _tempo.value = 1.0f
         if (::player.isInitialized) {
             try {
@@ -322,14 +352,17 @@ object PlayerManager {
     }
 
     /* Reproduce una mezcla creada por el usuario con crossfade y tempo
-       (auto-DJ Fase 1, solo canciones locales). */
-    fun playUserMix(tracks: List<Track>, crossfadeSec: Int) {
+       (auto-DJ Fase 1, solo canciones locales). Con beatmatch prendido
+       (Fase 2), además se empieza a analizar en segundo plano el ritmo
+       de las canciones de la mezcla para alinear los golpes al cambiar. */
+    fun playUserMix(tracks: List<Track>, crossfadeSec: Int, beatmatch: Boolean = true) {
         if (tracks.isEmpty()) return
         exitMixMode()
         synchronized(queueLock) {
             if (queueManager.shuffle) queueManager.toggleShuffle()
         }
         _mixMode.value = true
+        _beatmatch.value = beatmatch
         _crossfadeSec.value = crossfadeSec.coerceIn(3, 15)
         val startIdx = synchronized(queueLock) {
             queueManager.setQueue(tracks, 0)
@@ -337,12 +370,26 @@ object PlayerManager {
             queueManager.currentIndex
         }
         runOnMain { loadAt(startIdx) }
+        djJob?.cancel()
+        djJob = if (beatmatch) {
+            try {
+                djAnalyzer.analizarMezcla(tracks)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
     }
 
     /* Tempo del DJ (0.80–1.20): acelera o frena sin cambiar el tono
        (ExoPlayer/Sonic estira el tiempo con el pitch en 1.0). Se aplica
        a los dos reproductores para que el que entra ya venga al tempo. */
     fun setTempo(speed: Float) {
+        /* El usuario toma el tempo: se cancela la rampa que volvía a
+           la velocidad anterior después de un cruce con beatmatch. */
+        rampJob?.cancel()
+        rampJob = null
         val s = speed.coerceIn(0.8f, 1.2f)
         _tempo.value = s
         val params = PlaybackParameters(s, 1.0f)
@@ -368,7 +415,9 @@ object PlayerManager {
     /* Si en una mezcla ya falta el crossfade para que termine la
        canción y hay una siguiente, se arranca el crossfade. No aplica
        con repetir una (la canción se repite sola) ni si la canción es
-       más corta que el crossfade. */
+       más corta que el crossfade. Con beatmatch, el momento del cruce
+       lo marca el plan (límite de frase) en vez del final menos el
+       crossfade. */
     private fun maybeStartCrossfade() {
         if (!_mixMode.value || crossfadeInProgress) return
         if (!::crossfadePlayer.isInitialized || !::activePlayer.isInitialized) return
@@ -377,14 +426,40 @@ object PlayerManager {
         val crossMs = _crossfadeSec.value * 1000L
         if (dur <= crossMs + 2000L) return
         if (computeNextIndex() == null) return
-        if (_positionMs.value < dur - crossMs) return
-        startCrossfade()
+        val plan = planParaCruce(dur, crossMs)
+        val inicioMs = plan?.inicioFadeMs ?: (dur - crossMs)
+        if (_positionMs.value < inicioMs) return
+        startCrossfade(plan)
+    }
+
+    /* El plan del cruce con la siguiente canción: si el beatmatch está
+       prendido y ya se analizaron las dos canciones, se alinean los
+       golpes; si no, el plan es el crossfade normal (el planificador
+       mismo cae a SIMPLE cuando falta el análisis). */
+    private fun planParaCruce(duracionSalienteMs: Long, crossfadeMs: Long): PlanMezcla? {
+        if (!_beatmatch.value) return null
+        val saliente = _currentTrack.value ?: return null
+        val entrante = computeNextIndex()?.let { _queue.value.getOrNull(it) }
+            ?: return null
+        return try {
+            PlanMezcla.planear(
+                saliente = djAnalyzer.gridEnCache(saliente),
+                entrante = djAnalyzer.gridEnCache(entrante),
+                duracionSalienteMs = duracionSalienteMs,
+                crossfadeMs = crossfadeMs,
+                tempoUsuario = _tempo.value
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /* Arranca la siguiente canción en el reproductor que está libre,
        en silencio, y cruza los volúmenes. Desde aquí la canción nueva
-       es la actual: la interfaz, la barra y la sesión la siguen a ella. */
-    private fun startCrossfade() {
+       es la actual: la interfaz, la barra y la sesión la siguen a ella.
+       Con plan de beatmatch, la entrante arranca en su primer golpe y
+       al tempo igualado. */
+    private fun startCrossfade(plan: PlanMezcla? = null) {
         val nextIndex = computeNextIndex() ?: return
         val nextTrack = _queue.value.getOrNull(nextIndex) ?: return
         if (nextTrack.audioUri.isBlank()) return
@@ -392,11 +467,19 @@ object PlayerManager {
         val outgoing = activePlayer
         crossfadeInProgress = true
         fadingOutPlayer = outgoing
+        val velocidadEntrante = plan?.velocidadEntrante ?: _tempo.value
         try {
             incoming.volume = 0f
-            incoming.setPlaybackParameters(PlaybackParameters(_tempo.value, 1.0f))
+            incoming.setPlaybackParameters(PlaybackParameters(velocidadEntrante, 1.0f))
             incoming.setMediaItem(nextTrack.toMediaItem())
             incoming.prepare()
+            val cue = plan?.cueEntranteMs ?: 0L
+            if (cue > 0L) {
+                try {
+                    incoming.seekTo(cue)
+                } catch (_: Exception) {
+                }
+            }
             startServiceIfNeeded()
             incoming.play()
         } catch (_: Exception) {
@@ -434,6 +517,28 @@ object PlayerManager {
             }
             crossfadeInProgress = false
             fadingOutPlayer = null
+            /* Fase 2: si la entrante venía acelerada para igualar el
+               tempo, su velocidad vuelve poco a poco al tempo del
+               usuario (4 s en 8 pasos). */
+            if (velocidadEntrante != _tempo.value) {
+                rampJob?.cancel()
+                rampJob = scope.launch {
+                    val pasosRampa = 8
+                    for (i in 1..pasosRampa) {
+                        delay(500)
+                        val t = i.toFloat() / pasosRampa
+                        val v = velocidadEntrante + (_tempo.value - velocidadEntrante) * t
+                        try {
+                            if (::activePlayer.isInitialized) {
+                                activePlayer.setPlaybackParameters(
+                                    PlaybackParameters(v, 1.0f)
+                                )
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -443,6 +548,8 @@ object PlayerManager {
     private fun cancelCrossfade() {
         crossfadeJob?.cancel()
         crossfadeJob = null
+        rampJob?.cancel()
+        rampJob = null
         if (crossfadeInProgress) {
             try {
                 standbyPlayer.stop()
@@ -464,8 +571,11 @@ object PlayerManager {
        sesión vuelve a seguir a `player`. */
     private fun exitMixMode() {
         cancelCrossfade()
+        djJob?.cancel()
+        djJob = null
         val wasMix = _mixMode.value
         _mixMode.value = false
+        _beatmatch.value = false
         try {
             if (::crossfadePlayer.isInitialized) {
                 crossfadePlayer.stop()
@@ -730,7 +840,10 @@ object PlayerManager {
         runOnMain {
             ++loadGeneration
             cancelCrossfade()
+            djJob?.cancel()
+            djJob = null
             _mixMode.value = false
+            _beatmatch.value = false
             _tempo.value = 1.0f
             if (::player.isInitialized) {
                 try {

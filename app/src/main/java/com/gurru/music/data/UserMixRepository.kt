@@ -13,8 +13,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /* Mezclas creadas por el usuario (auto-DJ Fase 1): se guardan como
-   JSON en DataStore, una lista de {id, name, trackIds[], crossfadeSec}.
-   Mismo patrón que PlayCountRepository (gurru-plays). */
+   JSON en DataStore, una lista de {id, name, trackIds[], crossfadeSec,
+   beatmatch}. Mismo patrón que PlayCountRepository (gurru-plays). */
 private val Context.mixesDataStore: DataStore<Preferences> by preferencesDataStore(name = "gurru-mixes")
 
 class UserMixRepository(private val context: Context) {
@@ -68,7 +68,8 @@ class UserMixRepository(private val context: Context) {
                         id = id,
                         name = obj.optString("name", "Mi mezcla").ifBlank { "Mi mezcla" },
                         trackIds = ids,
-                        crossfadeSec = obj.optInt("crossfadeSec", 8).coerceIn(3, 15)
+                        crossfadeSec = obj.optInt("crossfadeSec", 8).coerceIn(3, 15),
+                        beatmatch = obj.optBoolean("beatmatch", true)
                     )
                 )
             }
@@ -88,6 +89,7 @@ class UserMixRepository(private val context: Context) {
             for (id in m.trackIds) ids.put(id)
             obj.put("trackIds", ids)
             obj.put("crossfadeSec", m.crossfadeSec)
+            obj.put("beatmatch", m.beatmatch)
             arr.put(obj)
         }
         return arr.toString()

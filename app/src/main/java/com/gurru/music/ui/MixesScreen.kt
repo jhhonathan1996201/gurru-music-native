@@ -142,7 +142,7 @@ fun MixesScreen(
                     trackCount = mixTracks.size,
                     cover = mixTracks.firstOrNull { it.artUri != null }?.artUri,
                     onClick = {
-                        viewModel.playUserMix(mixTracks, userMix.crossfadeSec)
+                        viewModel.playUserMix(mixTracks, userMix.crossfadeSec, userMix.beatmatch)
                         onOpenPlayer()
                     },
                     onEdit = { onEditMix(userMix.id) },
@@ -330,7 +330,7 @@ private fun UserMixRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "$trackCount ${if (trackCount == 1) "canción" else "canciones"} · crossfade ${userMix.crossfadeSec}s",
+                text = "$trackCount ${if (trackCount == 1) "canción" else "canciones"} · crossfade ${userMix.crossfadeSec}s" + if (userMix.beatmatch) " · beatmatch" else "",
                 color = theme.soft,
                 fontSize = 13.sp,
                 maxLines = 1,

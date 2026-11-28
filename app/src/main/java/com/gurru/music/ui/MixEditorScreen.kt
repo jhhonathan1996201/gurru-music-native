@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +75,7 @@ fun MixEditorScreen(
 
     var name by remember { mutableStateOf("") }
     var crossfadeSec by remember { mutableStateOf(8) }
+    var beatmatch by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     val selectedIds = remember { mutableStateListOf<String>() }
     var loaded by remember { mutableStateOf(false) }
@@ -85,6 +88,7 @@ fun MixEditorScreen(
             if (mix != null) {
                 name = mix.name
                 crossfadeSec = mix.crossfadeSec
+                beatmatch = mix.beatmatch
                 selectedIds.clear()
                 selectedIds.addAll(mix.trackIds)
                 loaded = true
@@ -174,6 +178,42 @@ fun MixEditorScreen(
                     )
                 }
             }
+        }
+
+        /* Fase 2: alinear los golpes al cambiar de canción (tempo
+           igualado y cambio en un límite de frase). Apagado, el cruce
+           es el crossfade normal de la Fase 1. */
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(GurruRowBackground)
+                .clickable { beatmatch = !beatmatch }
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Beatmatch",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Alinear los golpes al cambiar de canción",
+                    color = theme.soft,
+                    fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = beatmatch,
+                onCheckedChange = { beatmatch = it },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = theme.accent,
+                    checkedTrackColor = theme.accent.copy(alpha = 0.5f)
+                )
+            )
         }
 
         Text(
@@ -350,7 +390,8 @@ fun MixEditorScreen(
                     id = mixId ?: "mix-${System.currentTimeMillis()}",
                     name = name.trim(),
                     trackIds = selectedIds.toList(),
-                    crossfadeSec = crossfadeSec
+                    crossfadeSec = crossfadeSec,
+                    beatmatch = beatmatch
                 )
                 mixesViewModel.saveMix(mix)
                 onDone()
