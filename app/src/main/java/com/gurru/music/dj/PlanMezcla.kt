@@ -25,7 +25,7 @@ data class PlanMezcla(
     val cueEntranteMs: Long
 )
 
-object PlanMezcla {
+object PlanificadorMezcla {
 
     private const val CONFIANZA_MIN_INTELIGENTE = 0.20f
     private const val CONFIANZA_MIN_COMPLETA = 0.45f

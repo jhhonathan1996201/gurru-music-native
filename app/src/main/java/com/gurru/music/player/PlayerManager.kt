@@ -20,6 +20,7 @@ import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.dj.AnalizadorDj
 import com.gurru.music.dj.PlanMezcla
+import com.gurru.music.dj.PlanificadorMezcla
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -442,7 +443,7 @@ object PlayerManager {
         val entrante = computeNextIndex()?.let { _queue.value.getOrNull(it) }
             ?: return null
         return try {
-            PlanMezcla.planear(
+            PlanificadorMezcla.planear(
                 saliente = djAnalyzer.gridEnCache(saliente),
                 entrante = djAnalyzer.gridEnCache(entrante),
                 duracionSalienteMs = duracionSalienteMs,

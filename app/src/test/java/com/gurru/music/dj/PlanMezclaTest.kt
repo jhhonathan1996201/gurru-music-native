@@ -11,7 +11,7 @@ class PlanMezclaTest {
 
     @Test
     fun `sin analisis es crossfade simple`() {
-        val plan = PlanMezcla.planear(null, null, 200_000L, 8_000L, 1.0f)
+        val plan = PlanificadorMezcla.planear(null, null, 200_000L, 8_000L, 1.0f)
         assertEquals(NivelMezcla.SIMPLE, plan.nivel)
         assertEquals(192_000L, plan.inicioFadeMs)
         assertEquals(1.0f, plan.velocidadEntrante, 0.001f)
@@ -20,7 +20,7 @@ class PlanMezclaTest {
 
     @Test
     fun `mismo tempo con confianza alta es beatmatch completo`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(120f, 0.9f), grid(120f, 0.9f, 120f),
             200_000L, 8_000L, 1.0f
         )
@@ -33,7 +33,7 @@ class PlanMezclaTest {
 
     @Test
     fun `tempo doble se iguala con factor de octava`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(60f, 0.9f), grid(120f, 0.9f),
             200_000L, 8_000L, 1.0f
         )
@@ -43,7 +43,7 @@ class PlanMezclaTest {
 
     @Test
     fun `estiramiento mayor a 6 por ciento cae a simple`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(120f, 0.9f), grid(128f, 0.9f),
             200_000L, 8_000L, 1.0f
         )
@@ -53,7 +53,7 @@ class PlanMezclaTest {
 
     @Test
     fun `confianza media da crossfade inteligente con tempo ajustado`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(120f, 0.3f), grid(124f, 0.3f),
             200_000L, 8_000L, 1.0f
         )
@@ -64,7 +64,7 @@ class PlanMezclaTest {
 
     @Test
     fun `la velocidad total respeta el rango del tempo`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(120f, 0.9f), grid(126f, 0.9f),
             200_000L, 8_000L, 1.2f
         )
@@ -74,7 +74,7 @@ class PlanMezclaTest {
 
     @Test
     fun `el cue de la entrante es su primer golpe`() {
-        val plan = PlanMezcla.planear(
+        val plan = PlanificadorMezcla.planear(
             grid(100f, 0.9f), grid(100f, 0.9f, 450f),
             200_000L, 8_000L, 1.0f
         )
