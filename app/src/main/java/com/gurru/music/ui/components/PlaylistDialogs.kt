@@ -2,6 +2,7 @@ package com.gurru.music.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,7 +45,8 @@ import com.gurru.music.data.Track
 import com.gurru.music.data.YoutubePlaylist
 import com.gurru.music.data.YoutubeSearchResult
 import com.gurru.music.ui.theme.GurruBackground
-import com.gurru.music.ui.theme.GurruRowBackground
+import com.gurru.music.ui.theme.GurruDialogBackground
+import com.gurru.music.ui.theme.GurruDialogFieldBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 
 @Composable
@@ -58,7 +60,10 @@ fun CreatePlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GurruRowBackground,
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
         title = {
             Text(
                 text = title,
@@ -81,6 +86,8 @@ fun CreatePlaylistDialog(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = Color.White,
                     unfocusedTextColor = Color.White,
+                    focusedContainerColor = GurruDialogFieldBackground,
+                    unfocusedContainerColor = GurruDialogFieldBackground,
                     focusedBorderColor = theme.accent,
                     unfocusedBorderColor = theme.soft.copy(alpha = 0.35f),
                     cursorColor = theme.accent
@@ -142,7 +149,10 @@ fun AddToLocalPlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GurruRowBackground,
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
         title = {
             Column {
                 Text(
@@ -197,18 +207,22 @@ fun AddToLocalPlaylistDialog(
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         items(playlists, key = { it.id }) { pl ->
                             val alreadyIn = pl.trackIds.contains(track.id)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
+                                    .background(GurruDialogFieldBackground.copy(alpha = 0.7f))
                                     .clickable {
                                         onAddTrack(pl.id)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
@@ -275,7 +289,10 @@ fun AddToYoutubePlaylistDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GurruRowBackground,
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
         title = {
             Column {
                 Text(
@@ -330,18 +347,22 @@ fun AddToYoutubePlaylistDialog(
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         items(playlists, key = { it.id }) { pl ->
                             val alreadyIn = pl.tracks.any { it.videoId == item.videoId }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
+                                    .background(GurruDialogFieldBackground.copy(alpha = 0.7f))
                                     .clickable {
                                         onAddTrack(pl.id)
                                         onDismiss()
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(

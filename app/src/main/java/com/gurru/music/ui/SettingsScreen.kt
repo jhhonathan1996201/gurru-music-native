@@ -1,11 +1,15 @@
 package com.gurru.music.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -14,34 +18,65 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Feedback
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gurru.music.BuildConfig
+import com.gurru.music.data.BackupSummary
+import com.gurru.music.data.FeedbackCategory
+import com.gurru.music.data.FeedbackEntry
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruDialogBackground
+import com.gurru.music.ui.theme.GurruDialogFieldBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /* Ajustes: color del tema (7 temas neón, se aplican al instante en
-   toda la app) y créditos. */
+   toda la app), letras, YouTube, Feedback y créditos. */
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -51,6 +86,53 @@ fun SettingsScreen(
 ) {
     val theme = LocalGurruTheme.current
     val currentTheme by viewModel.theme.collectAsState()
+    val feedbackEntries by viewModel.feedbackEntries.collectAsState()
+    val feedbackSending by viewModel.feedbackSending.collectAsState()
+    val feedbackStatusMessage by viewModel.feedbackStatusMessage.collectAsState()
+    val backupBusy by viewModel.backupBusy.collectAsState()
+    val backupStatusMessage by viewModel.backupStatusMessage.collectAsState()
+    val pendingImport by viewModel.pendingImport.collectAsState()
+    var showFeedbackDialog by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToUri(uri)
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.prepareImportFromUri(uri)
+        }
+    }
+
+    if (showFeedbackDialog) {
+        FeedbackDialog(
+            hasCrashLog = viewModel.hasRecentCrashLog(),
+            onDismiss = { showFeedbackDialog = false },
+            onSubmit = { category, rating, message, includeDiag ->
+                showFeedbackDialog = false
+                viewModel.submitAndSendFeedback(category, rating, message, includeDiag)
+            }
+        )
+    }
+
+    pendingImport?.let { (_, summary) ->
+        ImportBackupConfirmDialog(
+            summary = summary,
+            busy = backupBusy,
+            onDismiss = { viewModel.cancelPendingImport() },
+            onConfirm = {
+                viewModel.confirmPendingImport {
+                    youtubeViewModel?.reloadFromRepository()
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = modifier
@@ -241,6 +323,223 @@ fun SettingsScreen(
         }
         item {
             Text(
+                text = "Respaldo de datos",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = theme.soft,
+                modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)
+            )
+            Text(
+                text = "Exporta o importa tus favoritos, playlists, búsquedas recientes, historial, tema y preferencias de usuario en un archivo JSON.",
+                fontSize = 13.5.sp,
+                color = Color.White.copy(alpha = 0.8f)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(theme.accent.copy(alpha = 0.18f))
+                        .clickable(enabled = !backupBusy) {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
+                            exportLauncher.launch("gurru-music-respaldo-$stamp.json")
+                        }
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Upload,
+                        contentDescription = null,
+                        tint = theme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (backupBusy) "Procesando…" else "Exportar",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = theme.accent
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GurruRowBackground)
+                        .border(1.dp, theme.soft.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !backupBusy) {
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Importar",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+            if (!backupStatusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = backupStatusMessage!!,
+                    fontSize = 12.5.sp,
+                    color = theme.soft
+                )
+            }
+        }
+        item {
+            Text(
+                text = "Feedback",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = theme.soft,
+                modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)
+            )
+            Text(
+                text = "Cuéntanos si algo falló, qué canción o flujo mejorarías, o qué funciones nuevas te gustaría ver.",
+                fontSize = 13.5.sp,
+                color = Color.White.copy(alpha = 0.8f)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(theme.accent.copy(alpha = 0.18f))
+                    .clickable(enabled = !feedbackSending) {
+                        viewModel.clearFeedbackStatus()
+                        showFeedbackDialog = true
+                    }
+                    .padding(vertical = 12.dp, horizontal = 14.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (feedbackSending) {
+                    CircularProgressIndicator(
+                        color = theme.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Feedback,
+                        contentDescription = null,
+                        tint = theme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (feedbackSending) "Enviando feedback…" else "Enviar feedback",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.accent
+                )
+            }
+            if (!feedbackStatusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = feedbackStatusMessage!!,
+                    fontSize = 12.5.sp,
+                    color = theme.soft
+                )
+            }
+            if (feedbackEntries.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Comentarios guardados (${feedbackEntries.size})",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = theme.soft,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                feedbackEntries.take(5).forEach { entry ->
+                    val dateText = remember(entry.createdAtMs) {
+                        SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date(entry.createdAtMs))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GurruRowBackground)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${entry.category.label} · ${"★".repeat(entry.rating)} · $dateText",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = theme.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = entry.message,
+                                fontSize = 13.sp,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (entry.sent) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Enviado",
+                                tint = Color(0xFF00E676),
+                                modifier = Modifier
+                                    .padding(horizontal = 6.dp)
+                                    .size(18.dp)
+                            )
+                        } else {
+                            IconButton(
+                                onClick = { viewModel.retrySendFeedback(entry) },
+                                enabled = !feedbackSending,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Send,
+                                    contentDescription = "Reintentar envío",
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { viewModel.deleteFeedback(entry.id) },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Eliminar feedback",
+                                tint = theme.soft.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Text(
                 text = "Créditos",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -278,4 +577,242 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeedbackDialog(
+    hasCrashLog: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (FeedbackCategory, Int, String, Boolean) -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    var category by remember { mutableStateOf(FeedbackCategory.SUGGESTION) }
+    var rating by remember { mutableIntStateOf(5) }
+    var message by remember { mutableStateOf("") }
+    var includeDiagnostics by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Text(
+                text = "Retroalimentación",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Calificación",
+                    color = theme.soft,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (star in 1..5) {
+                        IconButton(
+                            onClick = { rating = star },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (star <= rating) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = "$star estrellas",
+                                tint = if (star <= rating) Color(0xFFFBBF24) else theme.soft.copy(alpha = 0.5f),
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Tipo",
+                    color = theme.soft,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FeedbackCategory.entries.forEach { cat ->
+                        val selected = cat == category
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) theme.accent.copy(alpha = 0.24f) else GurruDialogFieldBackground)
+                                .border(
+                                    1.dp,
+                                    if (selected) theme.accent else theme.softBlue.copy(alpha = 0.3f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { category = cat }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) theme.accent else Color.White
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    minLines = 3,
+                    maxLines = 5,
+                    placeholder = {
+                        Text(
+                            text = "Describe el problema o tu sugerencia…",
+                            color = theme.soft.copy(alpha = 0.6f),
+                            fontSize = 13.5.sp
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = GurruDialogFieldBackground,
+                        unfocusedContainerColor = GurruDialogFieldBackground,
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = theme.soft.copy(alpha = 0.35f),
+                        cursorColor = theme.accent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { includeDiagnostics = !includeDiagnostics },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = includeDiagnostics,
+                        onCheckedChange = { includeDiagnostics = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = theme.accent,
+                            uncheckedColor = theme.soft,
+                            checkmarkColor = GurruBackground
+                        )
+                    )
+                    Text(
+                        text = if (hasCrashLog) {
+                            "Adjuntar info del dispositivo y último registro de fallo"
+                        } else {
+                            "Adjuntar versión e info del dispositivo"
+                        },
+                        color = theme.soft,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (message.trim().isNotEmpty()) {
+                        onSubmit(category, rating, message, includeDiagnostics)
+                    }
+                },
+                enabled = message.trim().isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = GurruBackground
+                )
+            ) {
+                Text("Enviar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = theme.soft)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ImportBackupConfirmDialog(
+    summary: BackupSummary,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    val dateLabel = remember(summary.exportedAtMs) {
+        if (summary.exportedAtMs > 0L) {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(summary.exportedAtMs))
+        } else {
+            "Fecha desconocida"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Text(
+                text = "Importar respaldo",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Se reemplazarán tus preferencias, favoritos, playlists, búsquedas recientes e historial actuales por los del respaldo ($dateLabel):",
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 13.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "• Favoritos: ${summary.favoritesCount}\n" +
+                        "• Playlists: ${summary.playlistsCount}\n" +
+                        "• Búsquedas recientes YT: ${summary.youtubeRecentsCount}\n" +
+                        "• Historial Para ti: ${summary.youtubeHistoryCount}\n" +
+                        "• Reproducciones locales: ${summary.localPlayCountsCount}\n" +
+                        "• Comentarios de feedback: ${summary.feedbackCount}",
+                    color = theme.soft,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = GurruBackground
+                )
+            ) {
+                Text(if (busy) "Importando…" else "Importar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) {
+                Text("Cancelar", color = theme.soft)
+            }
+        }
+    )
 }

@@ -17,6 +17,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Fase 3: YouTube online — necesario para buscar y hacer streaming. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 13+ (API 33+): permiso en tiempo de ejecución para mostrar la notificación multimedia. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

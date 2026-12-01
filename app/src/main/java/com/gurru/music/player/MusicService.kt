@@ -21,7 +21,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -46,113 +45,15 @@ class MusicService : MediaSessionService() {
 
     private var session: MediaSession? = null
 
-    /* Mapa de listeners del ForwardingPlayer que lleva la sesión ahora.
-       Cambia cada vez que el crossfade crea un nuevo wrapper; el hint
-       de metadatos siempre apunta al actual. */
-    private var activeListenerMap: MutableMap<Player.Listener, Player.Listener>? = null
-
     override fun onCreate() {
         super.onCreate()
         PlayerManager.init(applicationContext)
 
-        val forwardingPlayer = makeForwardingPlayer(PlayerManager.player)
-
-        PlayerManager.metadataHintListener = { metadata ->
-            val map = activeListenerMap
-            if (map != null) {
-                val snapshot = synchronized(map) { map.values.toList() }
-                snapshot.forEach { wrapper ->
-                    wrapper.onMediaMetadataChanged(metadata)
-                }
-            }
-        }
-
-        val callback = object : MediaSession.Callback {
-            override fun onConnect(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo
-            ): MediaSession.ConnectionResult {
-                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                    .add(SessionCommand(ACTION_STOP, Bundle.EMPTY))
-                    .build()
-                val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                    .add(Player.COMMAND_SEEK_TO_NEXT)
-                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                    .build()
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                    .setAvailableSessionCommands(sessionCommands)
-                    .setAvailablePlayerCommands(playerCommands)
-                    .build()
-            }
-
-            override fun onCustomCommand(
-                session: MediaSession,
-                controller: MediaSession.ControllerInfo,
-                customCommand: SessionCommand,
-                args: Bundle
-            ): ListenableFuture<SessionResult> {
-                if (customCommand.customAction == ACTION_STOP) {
-                    PlayerManager.stop()
-                }
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
-            }
-        }
-
-        val activityIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val sessionActivity = PendingIntent.getActivity(
-            this,
-            0,
-            activityIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
-            .setChannelId(NOTIFICATION_CHANNEL_ID)
-            .setChannelName(R.string.media_notification_channel_name)
-            .build()
-        setMediaNotificationProvider(notificationProvider)
-
-        val builtSession = MediaSession.Builder(this, forwardingPlayer)
-            .setCallback(callback)
-            .setSessionActivity(sessionActivity)
-            .build()
-        session = builtSession
-        /* Cuando el crossfade cambia el reproductor principal, la sesión
-           sigue al nuevo para que la notificación muestre la canción que
-           suena. Los dos reproductores usan el looper principal, que es
-           lo que pide setPlayer. */
-        PlayerManager.onActivePlayerChanged = { exo ->
-            try { session?.setPlayer(makeForwardingPlayer(exo)) } catch (_: Exception) { }
-        }
-
-        builtSession.setCustomLayout(
-            listOf(
-                CommandButton.Builder()
-                    .setDisplayName("Detener")
-                    .setIconResId(android.R.drawable.ic_menu_close_clear_cancel)
-                    .setSessionCommand(SessionCommand(ACTION_STOP, Bundle.EMPTY))
-                    .build()
-            )
-        )
-        addSession(builtSession)
-    }
-
-    /* Envuelve un ExoPlayer para anunciar siempre Siguiente/Anterior
-       (ExoPlayer solo carga 1 pista a la vez mientras PlayerManager
-       gestiona la cola) y enrutar todo el transporte a PlayerManager.
-       Se crea uno nuevo cada vez que el crossfade cambia el
-       reproductor principal, para que la sesión lo siga. */
-    private fun makeForwardingPlayer(exo: ExoPlayer): ForwardingPlayer {
         val listenerMap = Collections.synchronizedMap(
             IdentityHashMap<Player.Listener, Player.Listener>()
         )
-        activeListenerMap = listenerMap
 
-        return object : ForwardingPlayer(exo) {
+        val forwardingPlayer = object : ForwardingPlayer(PlayerManager.player) {
 
             private fun augmentCommands(base: Player.Commands): Player.Commands {
                 return base.buildUpon()
@@ -435,14 +336,93 @@ class MusicService : MediaSessionService() {
                 return superMeta
             }
         }
+
+        PlayerManager.metadataHintListener = { metadata ->
+            val snapshot = synchronized(listenerMap) { listenerMap.values.toList() }
+            snapshot.forEach { wrapper ->
+                wrapper.onMediaMetadataChanged(metadata)
+            }
+        }
+
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo
+            ): MediaSession.ConnectionResult {
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(ACTION_STOP, Bundle.EMPTY))
+                    .build()
+                val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setAvailablePlayerCommands(playerCommands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == ACTION_STOP) {
+                    PlayerManager.stop()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+        }
+
+        val activityIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            activityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(NOTIFICATION_CHANNEL_ID)
+            .setChannelName(R.string.media_notification_channel_name)
+            .build()
+        setMediaNotificationProvider(notificationProvider)
+
+        val builtSession = MediaSession.Builder(this, forwardingPlayer)
+            .setCallback(callback)
+            .setSessionActivity(sessionActivity)
+            .build()
+        session = builtSession
+
+        builtSession.setCustomLayout(
+            listOf(
+                CommandButton.Builder()
+                    .setDisplayName("Detener")
+                    .setIconResId(android.R.drawable.ic_menu_close_clear_cancel)
+                    .setSessionCommand(SessionCommand(ACTION_STOP, Bundle.EMPTY))
+                    .build()
+            )
+        )
+        addSession(builtSession)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0 || p.playbackState == Player.STATE_ENDED) {
-            PlayerManager.stop()
+        val isActive = p != null && (
+            p.playWhenReady ||
+                p.isPlaying ||
+                p.playbackState == Player.STATE_BUFFERING ||
+                PlayerManager.isResolvingTrack.value
+            )
+        if (!isActive) {
+            // No borrar la cola del reproductor al quitar la app de recientes: solo detener el servicio si estaba en pausa
             stopSelf()
         }
     }

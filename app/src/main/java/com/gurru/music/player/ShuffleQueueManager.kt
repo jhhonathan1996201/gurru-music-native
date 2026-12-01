@@ -170,4 +170,22 @@ class ShuffleQueueManager(
         activeQueue = emptyList()
         currentIndex = -1
     }
+
+    fun restoreState(
+        tracks: List<Track>,
+        index: Int,
+        shuffleEnabled: Boolean,
+        repeat: RepeatMode
+    ) {
+        if (tracks.isEmpty()) {
+            clear()
+            return
+        }
+        val copy = tracks.toList()
+        originalQueue = copy
+        activeQueue = copy
+        currentIndex = index.coerceIn(copy.indices)
+        shuffle = shuffleEnabled
+        repeatMode = repeat
+    }
 }

@@ -45,8 +45,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val durationMs = PlayerManager.durationMs
     val shuffle = PlayerManager.shuffle
     val repeatMode = PlayerManager.repeatMode
-    val mixMode = PlayerManager.mixMode
-    val tempo = PlayerManager.tempo
 
     val localFavoriteIds = FavoritesRepository.localFavoriteIds
     val youtubeFavorites = FavoritesRepository.youtubeFavorites
@@ -249,9 +247,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun seekTo(positionMs: Long) = PlayerManager.seekTo(positionMs)
     fun toggleShuffle() = PlayerManager.toggleShuffle()
     fun cycleRepeat() = PlayerManager.cycleRepeat()
-    fun playUserMix(tracks: List<Track>, crossfadeSec: Int, beatmatch: Boolean = true) =
-        PlayerManager.playUserMix(tracks, crossfadeSec, beatmatch)
-    fun setTempo(speed: Float) = PlayerManager.setTempo(speed)
     fun toggleFavorite(track: Track): Boolean = FavoritesRepository.toggleTrackFavorite(track)
     fun toggleLocalFavorite(trackId: String): Boolean = FavoritesRepository.toggleLocalFavorite(trackId)
 

@@ -266,7 +266,7 @@ fun ArtistScreen(
                                 }
                             }
                         }
-                        itemsIndexed(topSongs, key = { _, it -> it.videoId }) { index, result ->
+                        itemsIndexed(topSongs, key = { idx, it -> "top-$idx-${it.videoId}" }) { index, result ->
                             YoutubeTrackRow(
                                 result = result,
                                 onClick = {
@@ -466,7 +466,7 @@ private fun AlbumTracksList(
                 }
             }
         } else {
-            itemsIndexed(tracks, key = { _, it -> it.videoId }) { index, result ->
+            itemsIndexed(tracks, key = { idx, it -> "alb-$idx-${it.videoId}" }) { index, result ->
                 YoutubeTrackRow(
                     result = result,
                     onClick = { onPlayTrack(index) },

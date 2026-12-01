@@ -154,6 +154,43 @@ object LyricsCache {
         }
     }
 
+    fun exportOffsets(): Map<String, Long> {
+        val dir = lyricsDir ?: return emptyMap()
+        return try {
+            val result = LinkedHashMap<String, Long>()
+            dir.listFiles()?.forEach { f ->
+                if (f.name.endsWith(".offset")) {
+                    val key = f.name.removeSuffix(".offset")
+                    val value = f.readText(Charsets.UTF_8).trim().toLongOrNull()
+                    if (key.isNotBlank() && value != null && value != 0L) {
+                        result[key] = value
+                    }
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun importOffsets(offsets: Map<String, Long>) {
+        val dir = lyricsDir ?: return
+        try {
+            dir.listFiles()?.forEach { f ->
+                if (f.name.endsWith(".offset")) {
+                    f.delete()
+                }
+            }
+            for ((key, value) in offsets) {
+                if (key.isNotBlank() && key.all { it.isLetterOrDigit() } && value != 0L) {
+                    File(dir, "$key.offset")
+                        .writeText(value.coerceIn(-30_000L, 30_000L).toString(), Charsets.UTF_8)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun count(): Int {
         val dir = lyricsDir ?: return 0
         return try {

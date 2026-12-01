@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -700,7 +701,7 @@ private fun TrackList(
     val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
     val favSet = remember(localFavoriteIds) { localFavoriteIds.toHashSet() }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
-        items(tracks, key = { it.id }) { track ->
+        itemsIndexed(tracks, key = { idx, track -> "$idx-${track.id}" }) { idx, track ->
             TrackRow(
                 track = track,
                 playing = track.id == currentTrack?.id,
@@ -709,7 +710,6 @@ private fun TrackList(
                 onAddToPlaylist = onAddToPlaylist?.let { add -> { add(track) } },
                 onRemoveFromPlaylist = onRemoveFromPlaylist?.let { rem -> { rem(track) } },
                 onClick = {
-                    val idx = tracks.indexOf(track)
                     viewModel.playQueue(tracks, idx)
                     onOpenPlayer()
                 }

@@ -35,8 +35,10 @@ object YoutubeRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /* Cache en memoria de URLs de stream: videoId → URL de audio */
-    private val streamCache = ConcurrentHashMap<String, String>()
+    private data class CachedStream(val url: String, val expiresAtMs: Long)
+
+    /* Cache en memoria de URLs de stream con expiración: videoId → CachedStream */
+    private val streamCache = ConcurrentHashMap<String, CachedStream>()
 
     /* Cache de visitorData de YouTube */
     @Volatile
@@ -53,6 +55,10 @@ object YoutubeRepository {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
     private const val USER_AGENT_VISIONOS =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private const val USER_AGENT_IOS =
+        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+
+    const val STREAM_USER_AGENT = USER_AGENT_VISIONOS
 
     // ── Inicialización ─────────────────────────────────────────────────────────
 
@@ -840,6 +846,7 @@ object YoutubeRepository {
                 ?.optJSONObject("sectionListRenderer")
                 ?.optJSONArray("contents") ?: return emptyList()
 
+            val seenIds = HashSet<String>()
             for (i in 0 until sections.length()) {
                 val section = sections.getJSONObject(i)
                 val shelf = section.optJSONObject("musicShelfRenderer") ?: continue
@@ -848,8 +855,9 @@ object YoutubeRepository {
                 for (j in 0 until items.length()) {
                     val item = items.getJSONObject(j).optJSONObject("musicResponsiveListItemRenderer") ?: continue
 
-                    // 1. VideoId
+                    // 1. VideoId (evitar duplicados en la misma búsqueda)
                     val videoId = extractVideoIdFromMusicItem(item) ?: continue
+                    if (!seenIds.add(videoId)) continue
 
                     // 2. Título (flexColumns[0])
                     val title = extractTextFromFlexColumn(item, 0) ?: continue
@@ -879,25 +887,74 @@ object YoutubeRepository {
 
     // ── URL del Stream de Audio (InnerTube Player con VISIONOS) ────────────────
 
-    /* Extrae la URL de stream de audio directa usando el cliente VISIONOS.
-       Este cliente no requiere resolución de JS ni tokens BotGuard complejos. */
+    /* Extrae la URL de stream de audio directa usando VISIONOS con respaldos
+       ANDROID_VR e IOS, y refresco automático de visitorData si falla. */
     suspend fun getStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
-        streamCache[videoId]?.let { return@withContext it }
-
-        // Intentar primero con VISIONOS (cliente Apple Vision Pro)
-        var url = extractStreamWithVisionOS(videoId, preferMp4Only = false)
-
-        // Si no devuelve formato directo, intentar con cliente fallback ANDROID_VR
-        if (url == null) {
-            url = extractStreamWithAndroidVR(videoId, preferMp4Only = false)
+        val now = System.currentTimeMillis()
+        streamCache[videoId]?.let { cached ->
+            if (cached.expiresAtMs > now) {
+                return@withContext cached.url
+            }
+            streamCache.remove(videoId)
         }
 
+        val url = resolveStreamWithFallbacks(videoId, preferMp4Only = false)
         if (url != null) {
-            streamCache[videoId] = url
+            streamCache[videoId] = CachedStream(url, computeStreamExpiryMs(url, now))
             return@withContext url
         }
 
         throw Exception("No se pudo obtener el audio de esta canción. YouTube restringió la reproducción.")
+    }
+
+    fun invalidateStreamUrl(videoId: String) {
+        streamCache.remove(videoId)
+    }
+
+    suspend fun getFreshStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
+        streamCache.remove(videoId)
+        val url = resolveStreamWithFallbacks(videoId, preferMp4Only = false, forceRefreshVisitor = true)
+        if (url != null) {
+            streamCache[videoId] = CachedStream(url, computeStreamExpiryMs(url, System.currentTimeMillis()))
+            return@withContext url
+        }
+        throw Exception("No se pudo obtener el audio de esta canción. YouTube restringió la reproducción.")
+    }
+
+    private fun resolveStreamWithFallbacks(
+        videoId: String,
+        preferMp4Only: Boolean,
+        forceRefreshVisitor: Boolean = false
+    ): String? {
+        if (forceRefreshVisitor) {
+            val fresh = fetchVisitorData()
+            if (fresh.isNotBlank()) cachedVisitorData = fresh
+        }
+
+        var url = extractStreamWithVisionOS(videoId, preferMp4Only = preferMp4Only)
+        if (url == null) {
+            url = extractStreamWithAndroidVR(videoId, preferMp4Only = preferMp4Only)
+        }
+        if (url == null && !forceRefreshVisitor) {
+            val fresh = fetchVisitorData()
+            if (fresh.isNotBlank()) {
+                cachedVisitorData = fresh
+                url = extractStreamWithVisionOS(videoId, preferMp4Only = preferMp4Only)
+            }
+        }
+        if (url == null) {
+            url = extractStreamWithIOS(videoId, preferMp4Only = preferMp4Only)
+        }
+        return url
+    }
+
+    private fun computeStreamExpiryMs(url: String, nowMs: Long): Long {
+        val fallbackMs = nowMs + 2 * 60 * 60 * 1000L // 2 horas máximo
+        val match = Regex("[?&]expire=(\\d+)").find(url) ?: return fallbackMs
+        val expireSec = match.groupValues.getOrNull(1)?.toLongOrNull() ?: return fallbackMs
+        // Margen de 10 minutos antes de la expiración real del enlace firmado
+        val targetMs = (expireSec * 1000L) - (10 * 60 * 1000L)
+        return targetMs.coerceAtLeast(nowMs + 60_000L).coerceAtMost(fallbackMs)
     }
 
     /* Para descargas: exige preferentemente audio/mp4 (.m4a) para poder incrustar
@@ -905,6 +962,7 @@ object YoutubeRepository {
     suspend fun getDownloadStreamUrl(videoId: String): String = withContext(Dispatchers.IO) {
         val mp4Url = extractStreamWithVisionOS(videoId, preferMp4Only = true)
             ?: extractStreamWithAndroidVR(videoId, preferMp4Only = true)
+            ?: extractStreamWithIOS(videoId, preferMp4Only = true)
         if (mp4Url != null) return@withContext mp4Url
         getStreamUrl(videoId)
     }
@@ -988,6 +1046,44 @@ object YoutubeRepository {
         }
     }
 
+    private fun extractStreamWithIOS(videoId: String, preferMp4Only: Boolean = false): String? {
+        return try {
+            val visitor = cachedVisitorData ?: ""
+            val endpoint = "https://www.youtube.com/youtubei/v1/player"
+
+            val body = JSONObject().apply {
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "IOS")
+                        put("clientVersion", "19.29.1")
+                        put("deviceMake", "Apple")
+                        put("deviceModel", "iPhone16,2")
+                        put("osName", "iOS")
+                        put("osVersion", "17.5.1.21F90")
+                        put("hl", "es")
+                        put("gl", "US")
+                        if (visitor.isNotBlank()) {
+                            put("visitorData", visitor)
+                        }
+                    })
+                })
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+
+            val headers = mapOf(
+                "X-YouTube-Client-Name" to "5",
+                "X-YouTube-Client-Version" to "19.29.1"
+            )
+
+            val jsonResponse = postJson(endpoint, body.toString(), USER_AGENT_IOS, headers)
+            pickBestAudioUrl(JSONObject(jsonResponse), preferMp4Only = preferMp4Only)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun pickBestAudioUrl(root: JSONObject, preferMp4Only: Boolean = false): String? {
         val streamingData = root.optJSONObject("streamingData") ?: return null
 
@@ -1043,7 +1139,9 @@ object YoutubeRepository {
 
     /* Precarga la URL del stream de la siguiente canción en segundo plano */
     fun prefetch(videoId: String) {
-        if (streamCache.containsKey(videoId)) return
+        val now = System.currentTimeMillis()
+        val cached = streamCache[videoId]
+        if (cached != null && cached.expiresAtMs > now) return
         scope.launch {
             try { getStreamUrl(videoId) } catch (_: Exception) { }
         }
@@ -1052,12 +1150,34 @@ object YoutubeRepository {
     // ── Radio (Sugerencias Automáticas / RDAMVM) ───────────────────────────────
 
     /* Obtiene canciones sugeridas (radio) para el video actual usando la emisora
-       automática de YouTube Music (playlist RDAMVM<videoId>). Alterna canciones
-       del mismo artista y de artistas similares. */
-    suspend fun getRelated(videoId: String): List<YoutubeSearchResult> = withContext(Dispatchers.IO) {
-        try {
+       automática de YouTube Music (RDAMVM / RD) y búsqueda de respaldo si fuera necesario. */
+    suspend fun getRelated(
+        videoId: String,
+        fallbackArtist: String = "",
+        fallbackTitle: String = ""
+    ): List<YoutubeSearchResult> = withContext(Dispatchers.IO) {
+        if (videoId.isBlank()) return@withContext emptyList()
+        val primary = fetchRadioPlaylist(videoId, "RDAMVM$videoId", refreshVisitor = false)
+        if (primary.isNotEmpty()) return@withContext primary
+
+        val secondary = fetchRadioPlaylist(videoId, "RD$videoId", refreshVisitor = true)
+        if (secondary.isNotEmpty()) return@withContext secondary
+
+        val fallbackQuery = fallbackArtist.trim().ifBlank { fallbackTitle.trim() }
+        if (fallbackQuery.isNotBlank()) {
+            return@withContext searchSongs(fallbackQuery).filter { it.videoId != videoId }
+        }
+        emptyList()
+    }
+
+    private fun fetchRadioPlaylist(
+        videoId: String,
+        playlistId: String,
+        refreshVisitor: Boolean
+    ): List<YoutubeSearchResult> {
+        return try {
             val endpoint = "https://music.youtube.com/youtubei/v1/next"
-            val visitor = cachedVisitorData ?: fetchVisitorData()
+            val visitor = if (refreshVisitor) fetchVisitorData().ifBlank { cachedVisitorData } else (cachedVisitorData ?: fetchVisitorData())
 
             val body = JSONObject().apply {
                 put("context", JSONObject().apply {
@@ -1071,7 +1191,8 @@ object YoutubeRepository {
                         }
                     })
                 })
-                put("playlistId", "RDAMVM$videoId")
+                put("videoId", videoId)
+                put("playlistId", playlistId)
                 put("isAudioOnly", true)
             }
 
@@ -1107,14 +1228,21 @@ object YoutubeRepository {
                 ?.optJSONObject("playlistPanelRenderer")
                 ?.optJSONArray("contents") ?: return emptyList()
 
+            val seenIds = HashSet<String>()
             for (i in 0 until queue.length()) {
-                val item = queue.getJSONObject(i).optJSONObject("playlistPanelVideoRenderer") ?: continue
+                val entry = queue.getJSONObject(i)
+                val item = entry.optJSONObject("playlistPanelVideoRenderer")
+                    ?: entry.optJSONObject("playlistPanelVideoWrapperRenderer")
+                        ?.optJSONObject("primaryRenderer")
+                        ?.optJSONObject("playlistPanelVideoRenderer")
+                    ?: continue
 
                 val id = item.optString("videoId")
-                if (id.isBlank() || id == excludeVideoId) continue
+                if (id.isBlank() || id == excludeVideoId || !seenIds.add(id)) continue
 
                 val title = item.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
                 val bylineRuns = item.optJSONObject("longBylineText")?.optJSONArray("runs")
+                    ?: item.optJSONObject("shortBylineText")?.optJSONArray("runs")
                 val artist = bylineRuns?.optJSONObject(0)?.optString("text") ?: ""
                 var albumName = ""
                 if (bylineRuns != null) {
@@ -1141,8 +1269,10 @@ object YoutubeRepository {
                 val thumbs = item.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
                 val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
                     val rawUrl = thumbs.getJSONObject(thumbs.length() - 1).optString("url")
-                    optimizeThumbnailUrl(rawUrl)
-                } else null
+                    optimizeThumbnailUrl(rawUrl).takeIf { it.isNotBlank() }
+                } else {
+                    "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                }
 
                 results.add(
                     YoutubeSearchResult(
@@ -1150,7 +1280,7 @@ object YoutubeRepository {
                         title = title,
                         artist = artist,
                         durationSec = durationSec,
-                        thumbnailUrl = thumbUrl,
+                        thumbnailUrl = thumbUrl ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg",
                         album = albumName
                     )
                 )
@@ -1215,6 +1345,28 @@ object YoutubeRepository {
             appCtx.youtubeDs.edit { prefs ->
                 prefs.remove(KEY_LAST_QUERY)
                 prefs.remove(KEY_LAST_RESULTS)
+            }
+        } catch (_: Exception) { }
+    }
+
+    suspend fun restoreUserData(
+        lastQuery: String,
+        lastResults: List<YoutubeSearchResult>,
+        recents: List<YoutubeSearchResult>,
+        hideRecents: Boolean
+    ) {
+        try {
+            appCtx.youtubeDs.edit { prefs ->
+                val cleanQuery = lastQuery.trim()
+                if (cleanQuery.isBlank() && lastResults.isEmpty()) {
+                    prefs.remove(KEY_LAST_QUERY)
+                    prefs.remove(KEY_LAST_RESULTS)
+                } else {
+                    prefs[KEY_LAST_QUERY] = cleanQuery
+                    prefs[KEY_LAST_RESULTS] = resultsToJson(lastResults)
+                }
+                prefs[KEY_RECENTS] = resultsToJson(recents.take(30))
+                prefs[KEY_HIDE_RECENTS] = hideRecents
             }
         } catch (_: Exception) { }
     }

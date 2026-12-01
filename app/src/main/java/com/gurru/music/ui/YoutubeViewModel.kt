@@ -8,12 +8,17 @@ import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.PlaylistRepository
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
+import com.gurru.music.data.YoutubePlayHistoryRepository
+import com.gurru.music.data.YoutubePlayedTrack
 import com.gurru.music.data.YoutubePlaylist
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.data.normalizeForMatch
 import com.gurru.music.data.YoutubeSearchResult
 import com.gurru.music.player.PlayerManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +56,13 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
 
     val youtubeFavorites: StateFlow<List<YoutubeSearchResult>> = FavoritesRepository.youtubeFavorites
     val youtubePlaylists: StateFlow<List<YoutubePlaylist>> = PlaylistRepository.youtubePlaylists
+    val topPlayed: StateFlow<List<YoutubePlayedTrack>> = YoutubePlayHistoryRepository.topPlayed
+
+    private val _recommendations = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
+    val recommendations: StateFlow<List<YoutubeSearchResult>> = _recommendations.asStateFlow()
+
+    private val _loadingRecommendations = MutableStateFlow(false)
+    val loadingRecommendations: StateFlow<Boolean> = _loadingRecommendations.asStateFlow()
 
     /* Tarjeta del artista oficial para la búsqueda */
     private val _artistCard = MutableStateFlow<ArtistCardData?>(null)
@@ -60,15 +72,16 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     private val _suggestedArtist = MutableStateFlow<String?>(null)
     val suggestedArtist: StateFlow<String?> = _suggestedArtist.asStateFlow()
 
-    // Video ID del track que ya generó radio (para no pedirlo dos veces)
-    private var lastRadioId: String? = null
-
     init {
         YoutubeRepository.init(application)
         FavoritesRepository.init(application)
         PlaylistRepository.init(application)
+        YoutubePlayHistoryRepository.init(application)
 
-        // Restaurar la última búsqueda, los recientes y la preferencia de visibilidad al inicio
+        reloadFromRepository()
+    }
+
+    fun reloadFromRepository() {
         viewModelScope.launch {
             val (q, r) = YoutubeRepository.getLastSearch()
             _query.value   = q
@@ -80,23 +93,7 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
             } ?: computeSuggestedArtistCard(r, q) else null
             _artistCard.value = card
             _suggestedArtist.value = card?.name
-        }
-
-        // Observar cambios de canción: lanzar radio solo si es una sola canción o cerca del final de la cola
-        viewModelScope.launch {
-            var lastYtId: String? = null
-            PlayerManager.currentTrack.collect { track ->
-                if (track?.origin == TrackOrigin.YOUTUBE && track.youtubeId != null) {
-                    if (track.youtubeId != lastYtId) {
-                        lastYtId = track.youtubeId
-                        val qSize = PlayerManager.queue.value.size
-                        val curIdx = PlayerManager.currentIndex.value
-                        if (qSize <= 1 || curIdx >= qSize - 2) {
-                            startRadio(track.youtubeId)
-                        }
-                    }
-                }
-            }
+            refreshRecommendations(force = true)
         }
     }
 
@@ -207,6 +204,62 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     fun playPlaylist(playlist: YoutubePlaylist, startIndex: Int = 0, onOpenPlayer: () -> Unit) =
         playYoutubeList(playlist.tracks, startIndex, onOpenPlayer)
 
+    fun playTopPlayed(startIndex: Int = 0, onOpenPlayer: () -> Unit) =
+        playYoutubeList(topPlayed.value.map { it.track }, startIndex, onOpenPlayer)
+
+    fun playRecommendations(startIndex: Int = 0, onOpenPlayer: () -> Unit) =
+        playYoutubeList(_recommendations.value, startIndex, onOpenPlayer)
+
+    fun refreshRecommendations(force: Boolean = false) {
+        if (_loadingRecommendations.value) return
+        if (!force && _recommendations.value.isNotEmpty()) return
+
+        val seedIds = LinkedHashSet<String>().apply {
+            topPlayed.value.take(3).forEach { add(it.track.videoId) }
+            _recents.value.take(3).forEach { if (size < 3) add(it.videoId) }
+            youtubeFavorites.value.take(3).forEach { if (size < 3) add(it.videoId) }
+        }.toList()
+
+        if (seedIds.isEmpty()) {
+            _recommendations.value = emptyList()
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _loadingRecommendations.value = true
+            try {
+                val lists = coroutineScope {
+                    seedIds.map { id ->
+                        async {
+                            try { YoutubeRepository.getRelated(id) } catch (_: Exception) { emptyList() }
+                        }
+                    }.awaitAll()
+                }
+                val excludedIds = seedIds.toHashSet()
+                val seenIds = HashSet<String>()
+                val seenKeys = HashSet<String>()
+                val merged = mutableListOf<YoutubeSearchResult>()
+                val maxLen = lists.maxOfOrNull { it.size } ?: 0
+                for (i in 0 until maxLen) {
+                    for (list in lists) {
+                        val candidate = list.getOrNull(i) ?: continue
+                        if (candidate.videoId in excludedIds) continue
+                        val titleKey = "${normalizeForMatch(candidate.artist)}|${normalizeForMatch(candidate.title)}"
+                        if (seenIds.add(candidate.videoId) && seenKeys.add(titleKey)) {
+                            merged.add(candidate)
+                            if (merged.size >= 20) break
+                        }
+                    }
+                    if (merged.size >= 20) break
+                }
+                _recommendations.value = merged
+            } catch (_: Exception) {
+            } finally {
+                _loadingRecommendations.value = false
+            }
+        }
+    }
+
     /* Reproduce una lista de YouTube desde la posición indicada.
        Resuelve al instante la canción elegida y encola toda la lista. */
     private fun playYoutubeList(
@@ -300,54 +353,5 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
         // 2. El artista más frecuente, solo si se repite o es el único
         val (top, list) = byArtist.maxByOrNull { it.value.size } ?: return null
         return if (list.size >= 2 || byArtist.size == 1) top else null
-    }
-
-    // ── Radio ──────────────────────────────────────────────────────────────────
-
-    /* Cuando empieza a sonar un track de YouTube, busca videos relacionados
-       y los va agregando a la cola uno por uno conforme se resuelven sus
-       URLs. La precarga del primero hace que abra casi al instante.
-       Cada URL se extrae en IO; appendToQueue solo actualiza el StateFlow
-       (hilo-seguro) y si la cola ya terminó, retoma en Main. */
-    private fun startRadio(videoId: String) {
-        if (videoId == lastRadioId) return
-        lastRadioId = videoId
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val related = YoutubeRepository.getRelated(videoId)
-                if (related.isEmpty()) return@launch
-
-                // Filtrar canciones que ya están en la cola actual o repetidas en la lista
-                val currentQueue = PlayerManager.queue.value
-                val existingYtIds = currentQueue.mapNotNullTo(HashSet()) { it.youtubeId }
-                val existingTitles = currentQueue.mapTo(HashSet()) {
-                    "${normalizeForMatch(it.artist)}|${normalizeForMatch(it.title)}"
-                }
-                val seenInBatch = HashSet<String>()
-                val fresh = related.filter { r ->
-                    val titleKey = "${normalizeForMatch(r.artist)}|${normalizeForMatch(r.title)}"
-                    r.videoId !in existingYtIds &&
-                        titleKey !in existingTitles &&
-                        seenInBatch.add(r.videoId) &&
-                        seenInBatch.add(titleKey)
-                }.take(6)
-
-                if (fresh.isEmpty()) return@launch
-
-                // Precargar la primera en background (el usuario ya está oyendo la actual)
-                fresh.firstOrNull()?.let { YoutubeRepository.prefetch(it.videoId) }
-
-                // Resolver y agregar cada track relacionado a la cola
-                fresh.forEach { result ->
-                    launch(Dispatchers.IO) {
-                        try {
-                            val url   = YoutubeRepository.getStreamUrl(result.videoId)
-                            val track = result.toTrack(url)
-                            PlayerManager.appendToQueue(listOf(track))
-                        } catch (_: Exception) { /* omitir este track si falla */ }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
     }
 }

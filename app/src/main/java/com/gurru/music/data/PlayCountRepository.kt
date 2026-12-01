@@ -38,6 +38,15 @@ class PlayCountRepository(private val context: Context) {
     /* Lee el mapa una sola vez (útil para armar las mezclas sin observar). */
     suspend fun getCountsOnce(): Map<String, Int> = counts.first()
 
+    suspend fun replaceAll(newCounts: Map<String, Int>) {
+        context.playsDataStore.edit { prefs ->
+            val cleaned = newCounts.entries
+                .filter { it.key.isNotBlank() && it.value > 0 }
+                .associate { it.key to it.value }
+            prefs[countsKey] = JSONObject(cleaned).toString()
+        }
+    }
+
     private fun parseCounts(json: String?): Map<String, Int> {
         if (json.isNullOrBlank()) return emptyMap()
         return try {

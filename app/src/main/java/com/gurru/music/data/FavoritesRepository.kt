@@ -110,6 +110,18 @@ object FavoritesRepository {
         }
     }
 
+    fun replaceAll(localIds: List<String>, youtube: List<YoutubeSearchResult>) {
+        synchronized(lock) {
+            val cleanLocal = localIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val seenYt = HashSet<String>()
+            val cleanYt = youtube.filter { it.videoId.isNotBlank() && seenYt.add(it.videoId) }
+            _localFavoriteIds.value = cleanLocal
+            _youtubeFavorites.value = cleanYt
+            saveLocalLocked(cleanLocal)
+            saveYoutubeLocked(cleanYt)
+        }
+    }
+
     private fun loadAllLocked(dir: File) {
         _localFavoriteIds.value = readLocalLocked(File(dir, LOCAL_FILE))
         _youtubeFavorites.value = readYoutubeLocked(File(dir, YOUTUBE_FILE))

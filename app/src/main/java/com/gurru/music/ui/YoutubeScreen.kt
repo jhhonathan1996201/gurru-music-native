@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -53,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -104,13 +108,22 @@ fun YoutubeScreen(
     val hideRecents by viewModel.hideRecents.collectAsState()
     val youtubeFavorites by viewModel.youtubeFavorites.collectAsState()
     val youtubePlaylists by viewModel.youtubePlaylists.collectAsState()
+    val topPlayed by viewModel.topPlayed.collectAsState()
+    val recommendations by viewModel.recommendations.collectAsState()
+    val loadingRecommendations by viewModel.loadingRecommendations.collectAsState()
     val favIds = remember(youtubeFavorites) {
         youtubeFavorites.mapTo(HashSet()) { it.videoId }
     }
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Buscar, 1 = Me gusta, 2 = Listas
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Buscar, 1 = Para ti, 2 = Me gusta, 3 = Listas
     var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<YoutubeSearchResult?>(null) }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == 1) {
+            viewModel.refreshRecommendations(force = false)
+        }
+    }
 
     val downloads by downloadsViewModel?.downloads?.collectAsState() ?: remember { mutableStateOf(emptyList()) }
     val activeDownloads = remember(downloads) {
@@ -140,7 +153,7 @@ fun YoutubeScreen(
     }
 
     // Atrás: cierra playlist abierta o borra búsqueda activa
-    BackHandler(enabled = activeTab == 2 && selectedPlaylistId != null) {
+    BackHandler(enabled = activeTab == 3 && selectedPlaylistId != null) {
         selectedPlaylistId = null
     }
     BackHandler(enabled = (activeTab == 0) && (query.isNotBlank() || results.isNotEmpty())) {
@@ -247,14 +260,17 @@ fun YoutubeScreen(
                 }
             }
 
-            // ── Pestañas: Buscar | Me gusta | Listas ────────────────────────
+            // ── Pestañas: Buscar | Para ti | Me gusta | Listas ──────────────
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, start = 12.dp, end = 12.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 6.dp, start = 12.dp, end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val tabs = listOf(
                     "Buscar",
+                    "Para ti",
                     "Me gusta (${youtubeFavorites.size})",
                     "Listas (${youtubePlaylists.size})"
                 )
@@ -262,11 +278,11 @@ fun YoutubeScreen(
                     val selected = activeTab == idx
                     Column(
                         modifier = Modifier
-                            .weight(1f)
                             .clickable {
                                 activeTab = idx
-                                if (idx != 2) selectedPlaylistId = null
-                            },
+                                if (idx != 3) selectedPlaylistId = null
+                            }
+                            .padding(horizontal = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -280,7 +296,7 @@ fun YoutubeScreen(
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .width(64.dp)
                                 .height(2.5.dp)
                                 .background(if (selected) theme.accent else Color.Transparent)
                         )
@@ -295,7 +311,7 @@ fun YoutubeScreen(
             )
 
             // ── Contenido según pestaña activa ──────────────────────────────
-            if (activeTab == 2) {
+            if (activeTab == 3) {
                 val openPlaylist = youtubePlaylists.firstOrNull { it.id == selectedPlaylistId }
                 if (openPlaylist != null) {
                     Column(
@@ -371,7 +387,7 @@ fun YoutubeScreen(
                             }
                         } else {
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                itemsIndexed(openPlaylist.tracks, key = { _, it -> "pl-${openPlaylist.id}-${it.videoId}" }) { index, result ->
+                                itemsIndexed(openPlaylist.tracks, key = { idx, it -> "pl-${openPlaylist.id}-$idx-${it.videoId}" }) { index, result ->
                                     YoutubeTrackRow(
                                         result           = result,
                                         onClick          = { viewModel.playPlaylist(openPlaylist, index, onOpenPlayer) },
@@ -521,7 +537,7 @@ fun YoutubeScreen(
                         item { Spacer(modifier = Modifier.height(12.dp)) }
                     }
                 }
-            } else if (activeTab == 1) {
+            } else if (activeTab == 2) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -581,7 +597,7 @@ fun YoutubeScreen(
                                 }
                             }
                         }
-                        itemsIndexed(youtubeFavorites, key = { _, it -> "fav-${it.videoId}" }) { index, result ->
+                        itemsIndexed(youtubeFavorites, key = { idx, it -> "fav-$idx-${it.videoId}" }) { index, result ->
                             YoutubeTrackRow(
                                 result           = result,
                                 onClick          = { viewModel.playFavorites(index, onOpenPlayer) },
@@ -592,6 +608,194 @@ fun YoutubeScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite(result) },
                                 onAddToPlaylist  = { playlistTargetTrack = result }
                             )
+                        }
+                    }
+                    item { Spacer(modifier = Modifier.height(12.dp)) }
+                }
+            } else if (activeTab == 1) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    if (topPlayed.isEmpty() && recommendations.isEmpty() && !loadingRecommendations) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 48.dp, start = 16.dp, end = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Escucha algunas canciones en YouTube y aquí verás tus más escuchadas y sugerencias personalizadas.",
+                                    color = theme.soft.copy(alpha = 0.75f),
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                        }
+                    } else {
+                        if (topPlayed.isNotEmpty()) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Más escuchadas (${topPlayed.size})",
+                                        color = theme.soft,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(theme.accent.copy(alpha = 0.16f))
+                                            .clickable { viewModel.playTopPlayed(0, onOpenPlayer) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = theme.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Reproducir todo",
+                                            color = theme.accent,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            itemsIndexed(topPlayed, key = { idx, it -> "top-$idx-${it.track.videoId}" }) { index, played ->
+                                val result = played.track
+                                YoutubeTrackRow(
+                                    result           = result,
+                                    onClick          = { viewModel.playTopPlayed(index, onOpenPlayer) },
+                                    onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
+                                    downloadProgress = activeDownloads[result.videoId],
+                                    isDownloaded     = completedIds.contains(result.videoId),
+                                    isFavorite       = favIds.contains(result.videoId),
+                                    onToggleFavorite = { viewModel.toggleFavorite(result) },
+                                    onAddToPlaylist  = { playlistTargetTrack = result },
+                                    subtitlePrefix   = "${played.playCount}x · "
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 18.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Sugerencias para ti",
+                                    color = theme.soft,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(GurruRowBackground)
+                                        .clickable(enabled = !loadingRecommendations) { viewModel.refreshRecommendations(force = true) }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Actualizar sugerencias",
+                                        tint = theme.soft,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Actualizar",
+                                        color = theme.soft,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                if (recommendations.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(theme.accent.copy(alpha = 0.16f))
+                                            .clickable { viewModel.playRecommendations(0, onOpenPlayer) }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = theme.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Reproducir",
+                                            color = theme.accent,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (loadingRecommendations && recommendations.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = theme.accent,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                            }
+                        } else if (recommendations.isEmpty()) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 20.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Aún no hay sugerencias disponibles. Toca Actualizar para buscar.",
+                                        color = theme.soft.copy(alpha = 0.65f),
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(recommendations, key = { idx, it -> "sug-$idx-${it.videoId}" }) { index, result ->
+                                YoutubeTrackRow(
+                                    result           = result,
+                                    onClick          = { viewModel.playRecommendations(index, onOpenPlayer) },
+                                    onDownload       = downloadsViewModel?.let { vm -> { vm.startDownload(result) } },
+                                    downloadProgress = activeDownloads[result.videoId],
+                                    isDownloaded     = completedIds.contains(result.videoId),
+                                    isFavorite       = favIds.contains(result.videoId),
+                                    onToggleFavorite = { viewModel.toggleFavorite(result) },
+                                    onAddToPlaylist  = { playlistTargetTrack = result }
+                                )
+                            }
                         }
                     }
                     item { Spacer(modifier = Modifier.height(12.dp)) }
@@ -616,7 +820,7 @@ fun YoutubeScreen(
                 }
 
                 if (results.isNotEmpty()) {
-                    items(results, key = { it.videoId }) { result ->
+                    itemsIndexed(results, key = { idx, it -> "res-$idx-${it.videoId}" }) { _, result ->
                         YoutubeTrackRow(
                             result           = result,
                             onClick          = {
@@ -738,7 +942,7 @@ fun YoutubeScreen(
                                 }
                             }
                         }
-                        items(recents, key = { "rec-${it.videoId}" }) { result ->
+                        itemsIndexed(recents, key = { idx, it -> "rec-$idx-${it.videoId}" }) { _, result ->
                             YoutubeTrackRow(
                                 result           = result,
                                 onClick          = {
@@ -865,7 +1069,8 @@ fun YoutubeTrackRow(
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
-    onRemoveFromPlaylist: (() -> Unit)? = null
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    subtitlePrefix: String = ""
 ) {
     val theme = LocalGurruTheme.current
     Row(
@@ -901,7 +1106,7 @@ fun YoutubeTrackRow(
                 overflow   = TextOverflow.Ellipsis
             )
             Text(
-                text     = "${result.artist} · ${formatDuration(result.durationSec)}",
+                text     = "$subtitlePrefix${result.artist} · ${formatDuration(result.durationSec)}",
                 fontSize = 12.5.sp,
                 color    = theme.soft,
                 maxLines = 1,

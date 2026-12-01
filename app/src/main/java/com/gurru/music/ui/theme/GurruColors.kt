@@ -15,6 +15,8 @@ val GurruSoftBlue = Color(0xFF7DD3FC)
 val GurruPillTop = Color(0xFF021432)
 val GurruPillBottom = Color(0xFF010A24)
 val GurruRowBackground = Color(0x14FFFFFF)
+val GurruDialogBackground = Color(0xFF0B224D)
+val GurruDialogFieldBackground = Color(0xFF071A3E)
 
 /* Degradado oscuro de las píldoras flotantes (mini reproductor y barra
    inferior), igual que en la app actual. */

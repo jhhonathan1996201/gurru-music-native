@@ -203,6 +203,40 @@ object PlaylistRepository {
         }
     }
 
+    fun replaceAll(local: List<LocalPlaylist>, youtube: List<YoutubePlaylist>) {
+        synchronized(lock) {
+            val seenLocalIds = HashSet<String>()
+            val cleanLocal = local.mapNotNull { p ->
+                val pid = p.id.trim()
+                val pname = p.name.trim()
+                if (pid.isBlank() || pname.isBlank() || !seenLocalIds.add(pid)) null
+                else LocalPlaylist(
+                    id = pid,
+                    name = pname,
+                    trackIds = p.trackIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                )
+            }
+            val seenYtIds = HashSet<String>()
+            val cleanYt = youtube.mapNotNull { p ->
+                val pid = p.id.trim()
+                val pname = p.name.trim()
+                if (pid.isBlank() || pname.isBlank() || !seenYtIds.add(pid)) null
+                else {
+                    val seenVids = HashSet<String>()
+                    YoutubePlaylist(
+                        id = pid,
+                        name = pname,
+                        tracks = p.tracks.filter { it.videoId.isNotBlank() && seenVids.add(it.videoId) }
+                    )
+                }
+            }
+            _localPlaylists.value = cleanLocal
+            _youtubePlaylists.value = cleanYt
+            saveLocalLocked(cleanLocal)
+            saveYoutubeLocked(cleanYt)
+        }
+    }
+
     // ── Persistencia JSON ─────────────────────────────────────────────────────
 
     private fun loadAllLocked(dir: File) {
