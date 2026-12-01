@@ -407,6 +407,9 @@ object AppBackupRepository {
                 put("deviceInfo", e.deviceInfo)
                 put("createdAtMs", e.createdAtMs)
                 put("sent", e.sent)
+                if (!e.ticketId.isNullOrBlank()) put("ticketId", e.ticketId)
+                if (e.contactEmail.isNotBlank()) put("contactEmail", e.contactEmail)
+                if (e.contextSummary.isNotBlank()) put("contextSummary", e.contextSummary)
             })
         }
         return arr
@@ -435,7 +438,10 @@ object AppBackupRepository {
                     appVersion = o.optString("appVersion", ""),
                     deviceInfo = o.optString("deviceInfo", ""),
                     createdAtMs = o.optLong("createdAtMs", 0L),
-                    sent = o.optBoolean("sent", false)
+                    sent = o.optBoolean("sent", false),
+                    ticketId = o.optString("ticketId", "").takeIf { it.isNotBlank() },
+                    contactEmail = o.optString("contactEmail", ""),
+                    contextSummary = o.optString("contextSummary", "")
                 )
             )
         }

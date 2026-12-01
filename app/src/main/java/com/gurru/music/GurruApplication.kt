@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import com.gurru.music.data.DownloadRepository
 import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.FeedbackRepository
+import com.gurru.music.data.FeedbackSyncScheduler
 import com.gurru.music.data.LyricsRepository
 import com.gurru.music.data.PlaybackStateStore
 import com.gurru.music.data.PlaylistRepository
@@ -34,6 +35,7 @@ class GurruApplication : Application() {
         FavoritesRepository.init(this)         // Favoritos (local y YouTube)
         PlaylistRepository.init(this)          // Playlists personalizadas (local y YouTube)
         FeedbackRepository.init(this)          // Retroalimentación en Ajustes
+        FeedbackSyncScheduler.enqueueIfPending(this)
     }
 
     private fun installCrashLog() {

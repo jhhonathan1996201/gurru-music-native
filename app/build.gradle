@@ -30,6 +30,11 @@ android {
         versionCode = gurruVersionCode
         versionName = gurruVersionName
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+
+        def fbEndpoint = (project.findProperty("gurru.feedback.endpoint") ?: System.getenv("FEEDBACK_ENDPOINT_URL") ?: "https://gurru-music-feedback.workers.dev/api/feedback").toString()
+        def fbAppKey = (project.findProperty("gurru.feedback.appKey") ?: System.getenv("FEEDBACK_APP_KEY") ?: "").toString()
+        buildConfigField "String", "FEEDBACK_ENDPOINT_URL", "\"${fbEndpoint.replace('"', '\\"')}\""
+        buildConfigField "String", "FEEDBACK_APP_KEY", "\"${fbAppKey.replace('"', '\\"')}\""
     }
 
     /* Firma release con la llave estable guardada en los secretos de
@@ -103,6 +108,8 @@ dependencies {
     implementation 'androidx.media3:media3-session:1.4.1'
     // Ajustes: guardar el tema de color elegido (DataStore Preferences).
     implementation 'androidx.datastore:datastore-preferences:1.1.7'
+    // Reintento automático en segundo plano para Feedback sin conexión.
+    implementation 'androidx.work:work-runtime-ktx:2.9.1'
 
     // FASE 3: YouTube online (InnerTube API nativo con cliente VISIONOS)
     // HLS: YouTube a veces devuelve streams HLS; ExoPlayer necesita este módulo extra.

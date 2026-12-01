@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -37,32 +36,38 @@ data class FeedbackEntry(
     val appVersion: String,
     val deviceInfo: String,
     val createdAtMs: Long,
-    val sent: Boolean = false
+    val sent: Boolean = false,
+    val ticketId: String? = null,
+    val contactEmail: String = "",
+    val contextSummary: String = "",
+    val screenshotPath: String? = null
 )
 
 sealed class FeedbackSendResult {
-    object Sent : FeedbackSendResult()
-    data class Failed(val userMessage: String) : FeedbackSendResult()
+    data class Sent(val ticketId: String) : FeedbackSendResult()
+    data class QueuedOffline(val userMessage: String) : FeedbackSendResult()
 }
 
-/* Repositorio de retroalimentación (Feedback) en Ajustes.
-   Guarda los comentarios del usuario en disco, permite enviarlos en segundo
-   plano al desarrollador sin mostrar el correo destino y conserva un
-   resumen compatible para respaldo. */
+/* Repositorio de retroalimentación profesional:
+   - Guarda localmente cada reporte con opcional captura comprimida.
+   - Envía al endpoint de Cloudflare Worker (sin correo destino en el APK).
+   - Recibe folio #GM-XXXXXX y soporta reintento automático offline via WorkManager. */
 object FeedbackRepository {
 
     private const val FILE_NAME = "entries.json"
+    private const val ATTACHMENTS_DIR = "attachments"
     private const val MAX_ENTRIES = 50
-    private const val RECIPIENT_B64 = "amhoaGhvbmF0aGFuLjE5OTYuMjBAZ21haWwuY29t"
-    private const val SEND_FAILED_MSG =
-        "Se guardó localmente, pero no se pudo enviar ahora. Revisa tu conexión e inténtalo de nuevo."
+    private const val QUEUED_OFFLINE_MSG =
+        "Tu reporte quedó guardado en cola y se enviará automáticamente en cuanto recuperes conexión."
+    private const val RATE_LIMITED_MSG =
+        "Has enviado varios reportes seguidos. Quedó guardado en cola y se reintentará automáticamente más tarde."
 
     private val lock = Any()
     private var feedbackDir: File? = null
     private var appFilesDir: File? = null
 
     @VisibleForTesting
-    internal var remoteSender: (suspend (FeedbackEntry, String) -> Boolean)? = null
+    internal var remoteSender: (suspend (FeedbackEntry) -> String?)? = null
 
     private val _entries = MutableStateFlow<List<FeedbackEntry>>(emptyList())
     val entries: StateFlow<List<FeedbackEntry>> = _entries.asStateFlow()
@@ -106,25 +111,64 @@ object FeedbackRepository {
         }
     }
 
+    fun buildPlaybackContextSummary(
+        originName: String?,
+        isPlaying: Boolean,
+        queueSize: Int
+    ): String {
+        val playbackPart = if (originName.isNullOrBlank()) {
+            "Sin pista activa"
+        } else {
+            val state = if (isPlaying) "Reproduciendo" else "En pausa"
+            "$originName · $state · Cola: $queueSize"
+        }
+        return "$playbackPart · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+    }
+
     fun submit(
         category: FeedbackCategory,
         rating: Int,
         message: String,
         includeDiagnostics: Boolean,
+        contactEmail: String = "",
+        contextSummary: String = "",
+        screenshotJpegBytes: ByteArray? = null,
         nowMs: Long = System.currentTimeMillis()
     ): FeedbackEntry? {
         val cleanMsg = message.trim()
         if (cleanMsg.isEmpty()) return null
+        val cleanEmail = contactEmail.trim().take(254)
+        val cleanContext = if (includeDiagnostics) contextSummary.trim().take(300) else ""
+
         synchronized(lock) {
+            val entryId = "fb-${UUID.randomUUID()}"
+            var savedScreenshotPath: String? = null
+            val dir = feedbackDir
+            if (dir != null && screenshotJpegBytes != null && screenshotJpegBytes.isNotEmpty()) {
+                try {
+                    val attDir = File(dir, ATTACHMENTS_DIR).apply { mkdirs() }
+                    val file = File(attDir, "$entryId.jpg")
+                    file.writeBytes(screenshotJpegBytes)
+                    savedScreenshotPath = file.absolutePath
+                } catch (_: Exception) {
+                    savedScreenshotPath = null
+                }
+            }
+
             val entry = FeedbackEntry(
-                id = "fb-${UUID.randomUUID()}",
+                id = entryId,
                 category = category,
                 rating = rating.coerceIn(1, 5),
                 message = cleanMsg,
                 includeDiagnostics = includeDiagnostics,
                 appVersion = BuildConfig.VERSION_NAME,
                 deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})",
-                createdAtMs = nowMs
+                createdAtMs = nowMs,
+                sent = false,
+                ticketId = null,
+                contactEmail = cleanEmail,
+                contextSummary = cleanContext,
+                screenshotPath = savedScreenshotPath
             )
             val updated = (listOf(entry) + _entries.value).take(MAX_ENTRIES)
             _entries.value = updated
@@ -133,8 +177,15 @@ object FeedbackRepository {
         }
     }
 
+    fun pendingEntries(): List<FeedbackEntry> =
+        _entries.value.filter { !it.sent }
+
     fun delete(id: String) {
         synchronized(lock) {
+            val removed = _entries.value.firstOrNull { it.id == id }
+            removed?.screenshotPath?.let { path ->
+                runCatching { File(path).delete() }
+            }
             val updated = _entries.value.filterNot { it.id == id }
             _entries.value = updated
             saveLocked(updated)
@@ -152,36 +203,48 @@ object FeedbackRepository {
     }
 
     suspend fun sendToDeveloper(entry: FeedbackEntry): FeedbackSendResult {
-        val recipient = decodeRecipient()
-        if (recipient.isBlank()) {
-            return FeedbackSendResult.Failed(SEND_FAILED_MSG)
+        val existingTicket = entry.ticketId?.takeIf { entry.sent && it.isNotBlank() }
+        if (existingTicket != null) {
+            return FeedbackSendResult.Sent(existingTicket)
         }
 
-        val delivered = try {
-            val customSender = remoteSender
-            if (customSender != null) {
-                customSender.invoke(entry, recipient)
-            } else {
-                sendViaFormSubmit(entry, recipient)
+        val customSender = remoteSender
+        if (customSender != null) {
+            val ticket = try {
+                customSender.invoke(entry)?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            false
+            return if (ticket != null) {
+                markSent(entry.id, ticket)
+                FeedbackSendResult.Sent(ticket)
+            } else {
+                FeedbackSendResult.QueuedOffline(QUEUED_OFFLINE_MSG)
+            }
         }
 
-        if (delivered) {
-            markSent(entry.id)
-            return FeedbackSendResult.Sent
+        val endpoint = BuildConfig.FEEDBACK_ENDPOINT_URL.trim()
+        if (endpoint.isEmpty()) {
+            return FeedbackSendResult.QueuedOffline(QUEUED_OFFLINE_MSG)
         }
-        return FeedbackSendResult.Failed(SEND_FAILED_MSG)
+
+        return when (val outcome = sendToWorkerEndpoint(entry, endpoint)) {
+            is WorkerOutcome.Success -> {
+                markSent(entry.id, outcome.ticketId)
+                FeedbackSendResult.Sent(outcome.ticketId)
+            }
+            WorkerOutcome.RateLimited -> FeedbackSendResult.QueuedOffline(RATE_LIMITED_MSG)
+            WorkerOutcome.Failed -> FeedbackSendResult.QueuedOffline(QUEUED_OFFLINE_MSG)
+        }
     }
 
-    private fun markSent(id: String) {
+    private fun markSent(id: String, ticketId: String) {
         synchronized(lock) {
             var changed = false
             val updated = _entries.value.map {
-                if (it.id == id && !it.sent) {
+                if (it.id == id && (!it.sent || it.ticketId != ticketId)) {
                     changed = true
-                    it.copy(sent = true)
+                    it.copy(sent = true, ticketId = ticketId)
                 } else {
                     it
                 }
@@ -193,38 +256,59 @@ object FeedbackRepository {
         }
     }
 
-    private suspend fun sendViaFormSubmit(entry: FeedbackEntry, recipient: String): Boolean =
+    private sealed class WorkerOutcome {
+        data class Success(val ticketId: String) : WorkerOutcome()
+        object RateLimited : WorkerOutcome()
+        object Failed : WorkerOutcome()
+    }
+
+    private suspend fun sendToWorkerEndpoint(entry: FeedbackEntry, endpoint: String): WorkerOutcome =
         withContext(Dispatchers.IO) {
-            val url = URL("https://formsubmit.co/ajax/$recipient")
-            val conn = url.openConnection() as HttpURLConnection
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection)
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 15_000
-                conn.readTimeout = 15_000
+                conn.readTimeout = 20_000
                 conn.doOutput = true
                 conn.doInput = true
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 conn.setRequestProperty("Accept", "application/json")
-                conn.setRequestProperty("Origin", "https://gurrumusic.app")
-                conn.setRequestProperty("Referer", "https://gurrumusic.app/feedback")
                 conn.setRequestProperty("User-Agent", "GurruMusic-Android/${BuildConfig.VERSION_NAME}")
+                val appKey = BuildConfig.FEEDBACK_APP_KEY.trim()
+                if (appKey.isNotEmpty()) {
+                    conn.setRequestProperty("X-Gurru-App-Key", appKey)
+                }
 
-                val crashText = if (entry.includeDiagnostics) {
-                    readRecentCrashLog() ?: "Sin fallos recientes"
-                } else {
-                    "No incluido"
+                val screenshotBase64 = entry.screenshotPath?.let { path ->
+                    runCatching {
+                        val f = File(path)
+                        if (f.exists() && f.length() in 1L..380_000L) {
+                            encodeBase64(f.readBytes())
+                        } else null
+                    }.getOrNull()
                 }
 
                 val payload = JSONObject().apply {
-                    put("_subject", "Gurru Music Feedback (${entry.category.label}) - ${entry.rating}/5")
-                    put("_template", "table")
-                    put("_captcha", "false")
-                    put("categoria", entry.category.label)
-                    put("calificacion", "${entry.rating}/5")
-                    put("mensaje", entry.message)
-                    put("version", entry.appVersion)
-                    put("dispositivo", if (entry.includeDiagnostics) entry.deviceInfo else "No incluido")
-                    put("diagnostico", crashText)
+                    put("clientRef", entry.id)
+                    put("category", entry.category.name)
+                    put("rating", entry.rating)
+                    put("message", entry.message)
+                    if (entry.contactEmail.isNotBlank()) {
+                        put("contactEmail", entry.contactEmail)
+                    }
+                    put("includeDiagnostics", entry.includeDiagnostics)
+                    if (entry.includeDiagnostics) {
+                        put("appVersion", entry.appVersion)
+                        put("deviceInfo", entry.deviceInfo)
+                        if (entry.contextSummary.isNotBlank()) {
+                            put("contextSummary", entry.contextSummary)
+                        }
+                        readRecentCrashLog()?.let { put("crashLog", it) }
+                    }
+                    if (!screenshotBase64.isNullOrBlank()) {
+                        put("screenshotBase64", screenshotBase64)
+                        put("screenshotMime", "image/jpeg")
+                    }
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -233,45 +317,44 @@ object FeedbackRepository {
                 }
 
                 val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (code !in 200..299) return@withContext false
-                val obj = try { JSONObject(body) } catch (_: Exception) { null }
-                val rawSuccess = obj?.opt("success")?.toString()?.lowercase(Locale.US)
-                rawSuccess == "true" || rawSuccess == "success"
+                if (code == 429) return@withContext WorkerOutcome.RateLimited
+                if (code !in 200..299) return@withContext WorkerOutcome.Failed
+
+                val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                val obj = try { JSONObject(body) } catch (_: Exception) { null } ?: return@withContext WorkerOutcome.Failed
+                val ok = obj.optBoolean("ok", false)
+                val ticketId = obj.optString("ticketId", "").trim()
+                if (ok && ticketId.isNotEmpty()) {
+                    WorkerOutcome.Success(ticketId)
+                } else {
+                    WorkerOutcome.Failed
+                }
             } catch (_: Exception) {
-                false
+                WorkerOutcome.Failed
             } finally {
                 conn.disconnect()
             }
         }
 
-    private fun decodeRecipient(): String = decodeBase64Utf8(RECIPIENT_B64).trim()
-
-    private fun decodeBase64Utf8(input: String): String {
-        val clean = input.trim()
-        if (clean.isEmpty()) return ""
-        val out = ByteArrayOutputStream()
-        var buffer = 0
-        var bitsCollected = 0
-        for (ch in clean) {
-            if (ch == '=') break
-            val value = when (ch) {
-                in 'A'..'Z' -> ch.code - 'A'.code
-                in 'a'..'z' -> ch.code - 'a'.code + 26
-                in '0'..'9' -> ch.code - '0'.code + 52
-                '+' -> 62
-                '/' -> 63
-                else -> continue
-            }
-            buffer = (buffer shl 6) or value
-            bitsCollected += 6
-            if (bitsCollected >= 8) {
-                bitsCollected -= 8
-                out.write((buffer shr bitsCollected) and 0xFF)
-            }
+    internal fun encodeBase64(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        val sb = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) (bytes[i + 1].toInt() and 0xFF) else 0
+            val b2 = if (hasB2) (bytes[i + 2].toInt() and 0xFF) else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            sb.append(table[(triple ushr 18) and 0x3F])
+            sb.append(table[(triple ushr 12) and 0x3F])
+            sb.append(if (hasB1) table[(triple ushr 6) and 0x3F] else '=')
+            sb.append(if (hasB2) table[triple and 0x3F] else '=')
+            i += 3
         }
-        return String(out.toByteArray(), Charsets.UTF_8)
+        return sb.toString()
     }
 
     fun formatForShare(entry: FeedbackEntry): String {
@@ -280,9 +363,13 @@ object FeedbackRepository {
         val stars = "★".repeat(entry.rating) + "☆".repeat(5 - entry.rating)
         val sb = StringBuilder()
         sb.appendLine("Gurru Music — Feedback")
+        entry.ticketId?.takeIf { it.isNotBlank() }?.let { sb.appendLine("Folio: #$it") }
         sb.appendLine("Categoría: ${entry.category.label}")
         sb.appendLine("Calificación: $stars (${entry.rating}/5)")
         sb.appendLine("Fecha: $dateStr")
+        if (entry.contactEmail.isNotBlank()) {
+            sb.appendLine("Contacto: ${entry.contactEmail}")
+        }
         sb.appendLine()
         sb.appendLine(entry.message)
         if (entry.includeDiagnostics) {
@@ -290,6 +377,9 @@ object FeedbackRepository {
             sb.appendLine("--- Diagnóstico ---")
             sb.appendLine("Versión: ${entry.appVersion}")
             sb.appendLine("Dispositivo: ${entry.deviceInfo}")
+            if (entry.contextSummary.isNotBlank()) {
+                sb.appendLine("Contexto: ${entry.contextSummary}")
+            }
             val crash = readRecentCrashLog()
             if (!crash.isNullOrBlank()) {
                 sb.appendLine("Último registro de fallo:")
@@ -324,7 +414,11 @@ object FeedbackRepository {
                         appVersion = obj.optString("appVersion", ""),
                         deviceInfo = obj.optString("deviceInfo", ""),
                         createdAtMs = obj.optLong("createdAtMs", 0L),
-                        sent = obj.optBoolean("sent", false)
+                        sent = obj.optBoolean("sent", false),
+                        ticketId = obj.optString("ticketId", "").takeIf { it.isNotBlank() },
+                        contactEmail = obj.optString("contactEmail", ""),
+                        contextSummary = obj.optString("contextSummary", ""),
+                        screenshotPath = obj.optString("screenshotPath", "").takeIf { it.isNotBlank() }
                     )
                 )
             }
@@ -349,6 +443,10 @@ object FeedbackRepository {
                     put("deviceInfo", e.deviceInfo)
                     put("createdAtMs", e.createdAtMs)
                     put("sent", e.sent)
+                    if (!e.ticketId.isNullOrBlank()) put("ticketId", e.ticketId)
+                    if (e.contactEmail.isNotBlank()) put("contactEmail", e.contactEmail)
+                    if (e.contextSummary.isNotBlank()) put("contextSummary", e.contextSummary)
+                    if (!e.screenshotPath.isNullOrBlank()) put("screenshotPath", e.screenshotPath)
                 })
             }
             File(dir, FILE_NAME).writeText(arr.toString(), Charsets.UTF_8)

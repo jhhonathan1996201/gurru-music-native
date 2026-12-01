@@ -1,6 +1,8 @@
 package com.gurru.music.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,14 +23,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Feedback
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Upload
@@ -57,10 +64,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.gurru.music.BuildConfig
 import com.gurru.music.data.BackupSummary
 import com.gurru.music.data.FeedbackCategory
@@ -114,9 +124,16 @@ fun SettingsScreen(
         FeedbackDialog(
             hasCrashLog = viewModel.hasRecentCrashLog(),
             onDismiss = { showFeedbackDialog = false },
-            onSubmit = { category, rating, message, includeDiag ->
+            onSubmit = { category, rating, message, contactEmail, includeDiag, screenshotUri ->
                 showFeedbackDialog = false
-                viewModel.submitAndSendFeedback(category, rating, message, includeDiag)
+                viewModel.submitAndSendFeedback(
+                    category = category,
+                    rating = rating,
+                    message = message,
+                    contactEmail = contactEmail,
+                    includeDiagnostics = includeDiag,
+                    screenshotUri = screenshotUri
+                )
             }
         )
     }
@@ -483,6 +500,13 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            val headerBadge = if (entry.sent && !entry.ticketId.isNullOrBlank()) {
+                                "#${entry.ticketId}"
+                            } else if (entry.sent) {
+                                "Enviado"
+                            } else {
+                                "En cola · envío automático"
+                            }
                             Text(
                                 text = "${entry.category.label} · ${"★".repeat(entry.rating)} · $dateText",
                                 fontSize = 11.5.sp,
@@ -497,6 +521,20 @@ fun SettingsScreen(
                                 fontSize = 13.sp,
                                 color = Color.White,
                                 maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            val subInfo = buildString {
+                                append(headerBadge)
+                                if (!entry.screenshotPath.isNullOrBlank()) {
+                                    append(" · Captura adjunta")
+                                }
+                            }
+                            Text(
+                                text = subInfo,
+                                fontSize = 11.sp,
+                                color = if (entry.sent) Color(0xFF00E676) else theme.soft.copy(alpha = 0.8f),
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -516,7 +554,7 @@ fun SettingsScreen(
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Send,
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Reintentar envío",
                                     tint = theme.accent,
                                     modifier = Modifier.size(18.dp)
@@ -584,13 +622,26 @@ fun SettingsScreen(
 private fun FeedbackDialog(
     hasCrashLog: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (FeedbackCategory, Int, String, Boolean) -> Unit
+    onSubmit: (FeedbackCategory, Int, String, String, Boolean, Uri?) -> Unit
 ) {
     val theme = LocalGurruTheme.current
     var category by remember { mutableStateOf(FeedbackCategory.SUGGESTION) }
     var rating by remember { mutableIntStateOf(5) }
     var message by remember { mutableStateOf("") }
+    var contactEmail by remember { mutableStateOf("") }
     var includeDiagnostics by remember { mutableStateOf(true) }
+    var screenshotUri by remember { mutableStateOf<Uri?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            screenshotUri = uri
+        }
+    }
+
+    val trimmedEmail = contactEmail.trim()
+    val emailInvalid = trimmedEmail.isNotEmpty() && (!trimmedEmail.contains("@") || !trimmedEmail.contains("."))
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -607,7 +658,11 @@ private fun FeedbackDialog(
             )
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     text = "Calificación",
                     color = theme.soft,
@@ -694,6 +749,109 @@ private fun FeedbackDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = contactEmail,
+                    onValueChange = { contactEmail = it },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    isError = emailInvalid,
+                    placeholder = {
+                        Text(
+                            text = "Tu correo (opcional, solo si deseas respuesta)",
+                            color = theme.soft.copy(alpha = 0.6f),
+                            fontSize = 12.5.sp
+                        )
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = GurruDialogFieldBackground,
+                        unfocusedContainerColor = GurruDialogFieldBackground,
+                        focusedBorderColor = theme.accent,
+                        unfocusedBorderColor = theme.soft.copy(alpha = 0.35f),
+                        errorBorderColor = Color(0xFFFB4D6D),
+                        cursorColor = theme.accent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (emailInvalid) {
+                    Text(
+                        text = "Ingresa un correo válido o déjalo vacío",
+                        color = Color(0xFFFB4D6D),
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                if (screenshotUri == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GurruDialogFieldBackground)
+                            .border(1.dp, theme.softBlue.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = null,
+                            tint = theme.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Adjuntar captura de pantalla (opcional)",
+                            color = theme.soft,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GurruDialogFieldBackground)
+                            .border(1.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = screenshotUri,
+                            contentDescription = "Captura adjunta",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Captura adjunta",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { screenshotUri = null },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Quitar captura",
+                                tint = theme.soft,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
@@ -712,9 +870,9 @@ private fun FeedbackDialog(
                     )
                     Text(
                         text = if (hasCrashLog) {
-                            "Adjuntar info del dispositivo y último registro de fallo"
+                            "Adjuntar diagnóstico técnico (versión, dispositivo, reproducción y último fallo)"
                         } else {
-                            "Adjuntar versión e info del dispositivo"
+                            "Adjuntar diagnóstico técnico (versión, dispositivo y reproducción actual)"
                         },
                         color = theme.soft,
                         fontSize = 12.sp
@@ -725,11 +883,18 @@ private fun FeedbackDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (message.trim().isNotEmpty()) {
-                        onSubmit(category, rating, message, includeDiagnostics)
+                    if (message.trim().isNotEmpty() && !emailInvalid) {
+                        onSubmit(
+                            category,
+                            rating,
+                            message,
+                            trimmedEmail,
+                            includeDiagnostics,
+                            screenshotUri
+                        )
                     }
                 },
-                enabled = message.trim().isNotEmpty(),
+                enabled = message.trim().isNotEmpty() && !emailInvalid,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = theme.accent,
                     contentColor = GurruBackground

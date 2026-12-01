@@ -1,0 +1,5 @@
+﻿
+release.keystore
+cloudflare-feedback-worker/node_modules/
+cloudflare-feedback-worker/.wrangler/
+cloudflare-feedback-worker/.dev.vars

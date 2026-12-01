@@ -1,0 +1,20 @@
+{
+  "name": "gurru-music-feedback",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 execute gurru-feedback-db --local --file=./migrations/0001_init.sql",
+    "db:migrate:remote": "wrangler d1 execute gurru-feedback-db --remote --file=./migrations/0001_init.sql"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.4",
+    "wrangler": "^4.0.0"
+  }
+}

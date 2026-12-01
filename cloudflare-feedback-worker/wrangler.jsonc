@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gurru-music-feedback",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "vars": {
+    "RATE_LIMIT_MAX_PER_WINDOW": "5",
+    "RATE_LIMIT_WINDOW_SEC": "600",
+    "RESEND_FROM": "Gurru Music Feedback <onboarding@resend.dev>"
+  },
+  "d1_databases": [
+    {
+      "binding": "FEEDBACK_DB",
+      "database_name": "gurru-feedback-db",
+      "database_id": "cc7cfb77-5547-4ad0-a3fb-2bf7b68ca8ee"
+    }
+  ]
+}

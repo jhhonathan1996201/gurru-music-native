@@ -1,0 +1,8 @@
+# Copia este archivo a .dev.vars para pruebas locales (NO subir .dev.vars a Git).
+# En producción usa: npx wrangler secret put NOMBRE_DEL_SECRETO
+
+FEEDBACK_RECIPIENT_EMAIL=tu-correo-real@ejemplo.com
+RESEND_API_KEY=re_xxxxxxxxx
+ADMIN_API_TOKEN=genera-un-token-largo-y-aleatorio
+APP_CLIENT_KEY=opcional-clave-compartida-con-la-app
+WEBHOOK_URL=

@@ -1,6 +1,8 @@
 package com.gurru.music.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,7 +12,9 @@ import com.gurru.music.data.FeedbackCategory
 import com.gurru.music.data.FeedbackEntry
 import com.gurru.music.data.FeedbackRepository
 import com.gurru.music.data.FeedbackSendResult
+import com.gurru.music.data.FeedbackSyncScheduler
 import com.gurru.music.data.ThemeRepository
+import com.gurru.music.player.PlayerManager
 import com.gurru.music.ui.theme.GurruTheme
 import com.gurru.music.ui.theme.GurruThemes
 import com.gurru.music.ui.theme.themeByName
@@ -23,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /* Tema de color actual de la app, lista de los 7 temas y gestión de
    retroalimentación (Feedback) para la pantalla de Ajustes. */
@@ -73,38 +78,118 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         category: FeedbackCategory,
         rating: Int,
         message: String,
-        includeDiagnostics: Boolean
+        contactEmail: String,
+        includeDiagnostics: Boolean,
+        screenshotUri: Uri?
     ) {
-        val created = FeedbackRepository.submit(
-            category = category,
-            rating = rating,
-            message = message,
-            includeDiagnostics = includeDiagnostics
-        ) ?: return
-        sendFeedbackEntry(created)
-    }
-
-    fun retrySendFeedback(entry: FeedbackEntry) {
         if (_feedbackSending.value) return
-        sendFeedbackEntry(entry)
-    }
-
-    private fun sendFeedbackEntry(entry: FeedbackEntry) {
         viewModelScope.launch {
             _feedbackSending.value = true
             _feedbackStatusMessage.value = null
             try {
-                when (val result = FeedbackRepository.sendToDeveloper(entry)) {
-                    FeedbackSendResult.Sent -> {
-                        _feedbackStatusMessage.value = "¡Gracias! Tu feedback fue enviado correctamente."
-                    }
-                    is FeedbackSendResult.Failed -> {
-                        _feedbackStatusMessage.value = result.userMessage
-                    }
-                }
+                val screenshotBytes = if (screenshotUri != null) {
+                    withContext(Dispatchers.IO) { compressScreenshotFromUri(screenshotUri) }
+                } else null
+
+                val curTrack = PlayerManager.currentTrack.value
+                val contextSummary = FeedbackRepository.buildPlaybackContextSummary(
+                    originName = curTrack?.origin?.name,
+                    isPlaying = PlayerManager.isPlaying.value,
+                    queueSize = PlayerManager.queue.value.size
+                )
+
+                val created = FeedbackRepository.submit(
+                    category = category,
+                    rating = rating,
+                    message = message,
+                    includeDiagnostics = includeDiagnostics,
+                    contactEmail = contactEmail,
+                    contextSummary = contextSummary,
+                    screenshotJpegBytes = screenshotBytes
+                ) ?: return@launch
+
+                deliverFeedbackEntry(created)
             } finally {
                 _feedbackSending.value = false
             }
+        }
+    }
+
+    fun retrySendFeedback(entry: FeedbackEntry) {
+        if (_feedbackSending.value) return
+        viewModelScope.launch {
+            _feedbackSending.value = true
+            _feedbackStatusMessage.value = null
+            try {
+                deliverFeedbackEntry(entry)
+            } finally {
+                _feedbackSending.value = false
+            }
+        }
+    }
+
+    private suspend fun deliverFeedbackEntry(entry: FeedbackEntry) {
+        val ctx = getApplication<Application>().applicationContext
+        when (val result = FeedbackRepository.sendToDeveloper(entry)) {
+            is FeedbackSendResult.Sent -> {
+                _feedbackStatusMessage.value =
+                    "¡Gracias! Tu reporte #${result.ticketId} fue recibido."
+            }
+            is FeedbackSendResult.QueuedOffline -> {
+                FeedbackSyncScheduler.enqueue(ctx)
+                _feedbackStatusMessage.value = result.userMessage
+            }
+        }
+    }
+
+    private fun compressScreenshotFromUri(uri: Uri): ByteArray? {
+        val resolver = getApplication<Application>().contentResolver
+        return try {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
+            var sampleSize = 1
+            while (maxOf(srcW / sampleSize, srcH / sampleSize) > 2160) {
+                sampleSize *= 2
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            } ?: return null
+
+            val maxDim = maxOf(decoded.width, decoded.height)
+            val scaled = if (maxDim > 1080) {
+                val ratio = 1080f / maxDim.toFloat()
+                val targetW = (decoded.width * ratio).toInt().coerceAtLeast(1)
+                val targetH = (decoded.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            } else {
+                decoded
+            }
+
+            val out75 = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 75, out75)
+            val bytes = if (out75.size() > 350_000) {
+                val out55 = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 55, out55)
+                out55.toByteArray()
+            } else {
+                out75.toByteArray()
+            }
+
+            if (scaled !== decoded) {
+                scaled.recycle()
+            }
+            decoded.recycle()
+            bytes.takeIf { it.isNotEmpty() && it.size <= 380_000 }
+        } catch (_: Exception) {
+            null
         }
     }
 

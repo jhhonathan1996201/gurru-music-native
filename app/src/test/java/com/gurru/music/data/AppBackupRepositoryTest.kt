@@ -50,7 +50,10 @@ class AppBackupRepositoryTest {
                     appVersion = "1.0",
                     deviceInfo = "Pixel",
                     createdAtMs = 1_700_000_000_000L,
-                    sent = true
+                    sent = true,
+                    ticketId = "GM-8X4M2P",
+                    contactEmail = "user@example.com",
+                    contextSummary = "YOUTUBE · Reproduciendo"
                 )
             ),
             lyricsOffsets = mapOf("abc123" to -500L),
@@ -76,6 +79,9 @@ class AppBackupRepositoryTest {
         assertEquals("Chill", parsed.youtubePlaylists[0].name)
         assertEquals(12, parsed.localPlayCounts["local-1"])
         assertTrue(parsed.feedbackEntries[0].sent)
+        assertEquals("GM-8X4M2P", parsed.feedbackEntries[0].ticketId)
+        assertEquals("user@example.com", parsed.feedbackEntries[0].contactEmail)
+        assertEquals("YOUTUBE · Reproduciendo", parsed.feedbackEntries[0].contextSummary)
         assertEquals(-500L, parsed.lyricsOffsets["abc123"])
         assertNotNull(parsed.playbackStateJson)
 
