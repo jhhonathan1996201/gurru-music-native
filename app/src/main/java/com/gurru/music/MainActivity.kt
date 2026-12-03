@@ -11,12 +11,28 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -25,9 +41,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gurru.music.data.BackupSummary
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.ArtistScreen
 import com.gurru.music.ui.ArtistViewModel
+import com.gurru.music.ui.AuthScreen
+import com.gurru.music.ui.AuthViewModel
 import com.gurru.music.ui.ComingSoonScreen
 import com.gurru.music.ui.DownloadsScreen
 import com.gurru.music.ui.DownloadsViewModel
@@ -42,7 +61,11 @@ import com.gurru.music.ui.components.BottomBar
 import com.gurru.music.ui.components.BottomSection
 import com.gurru.music.ui.components.MiniPlayer
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /* Gurru Music nativa — Fase 1: Biblioteca local + reproductor.
    Fase 3: YouTube online.
@@ -73,6 +96,7 @@ fun GurruApp() {
     val youtubeViewModel: YoutubeViewModel = viewModel()   // Fase 3
     val downloadsViewModel: DownloadsViewModel = viewModel() // Descargas
     val artistViewModel: ArtistViewModel = viewModel()       // Fase 4
+    val authViewModel: AuthViewModel = viewModel()           // Cuentas Firebase opcionales
 
     val currentTheme by settingsViewModel.theme.collectAsState()
     val navController = rememberNavController()
@@ -81,6 +105,22 @@ fun GurruApp() {
 
     val currentTrack by playerViewModel.currentTrack.collectAsState()
     val isPlaying    by playerViewModel.isPlaying.collectAsState()
+    val onboardingDismissed by authViewModel.onboardingDismissed.collectAsState()
+    val currentUser by authViewModel.currentUser.collectAsState()
+    val syncBusy by authViewModel.syncBusy.collectAsState()
+    val pendingCloudRestore by authViewModel.pendingCloudRestore.collectAsState()
+
+    var handledInitialAuthPrompt by remember { mutableStateOf(false) }
+    LaunchedEffect(onboardingDismissed, currentUser) {
+        if (!handledInitialAuthPrompt && onboardingDismissed != null) {
+            handledInitialAuthPrompt = true
+            if (onboardingDismissed == false && currentUser == null) {
+                navController.navigate("auth") {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     val selectedSection = when {
         route == "library" || route == "player" -> BottomSection.LIBRARY
@@ -145,7 +185,27 @@ fun GurruApp() {
                         SettingsScreen(
                             viewModel = settingsViewModel,
                             playerViewModel = playerViewModel,
-                            youtubeViewModel = youtubeViewModel
+                            youtubeViewModel = youtubeViewModel,
+                            authViewModel = authViewModel,
+                            onOpenAuth = {
+                                navController.navigate("auth") {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+                    composable("auth") {
+                        AuthScreen(
+                            viewModel = authViewModel,
+                            onDone = {
+                                val popped = navController.popBackStack()
+                                if (!popped) {
+                                    navController.navigate("library") {
+                                        popUpTo("auth") { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
                         )
                     }
                     composable("mixes") {
@@ -196,7 +256,7 @@ fun GurruApp() {
                 }
 
                 val track = currentTrack
-                if (track != null && route != "player") {
+                if (track != null && route != "player" && route != "auth") {
                     MiniPlayer(
                         track         = track,
                         isPlaying     = isPlaying,
@@ -206,40 +266,125 @@ fun GurruApp() {
                     )
                 }
 
-                BottomBar(
-                    selected = selectedSection,
-                    onSelect = { section ->
-                        when (section) {
-                            BottomSection.LIBRARY -> navController.navigate("library") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
+                if (route != "auth") {
+                    BottomBar(
+                        selected = selectedSection,
+                        onSelect = { section ->
+                            when (section) {
+                                BottomSection.LIBRARY -> navController.navigate("library") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                BottomSection.SETTINGS -> navController.navigate("settings") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                BottomSection.MIXES -> navController.navigate("mixes") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                // ── Pestaña Descargas ──────────────────────────
+                                BottomSection.DOWNLOADS -> navController.navigate("downloads") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                // ── Fase 3: ya no va a "Próximamente" ──────────
+                                BottomSection.YOUTUBE -> navController.navigate("youtube") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                else -> navController.navigate("coming/${section.label}") {
+                                    popUpTo("library") { inclusive = false }
+                                    launchSingleTop = true
+                                }
                             }
-                            BottomSection.SETTINGS -> navController.navigate("settings") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                            BottomSection.MIXES -> navController.navigate("mixes") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                            // ── Pestaña Descargas ──────────────────────────
-                            BottomSection.DOWNLOADS -> navController.navigate("downloads") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                            // ── Fase 3: ya no va a "Próximamente" ──────────
-                            BottomSection.YOUTUBE -> navController.navigate("youtube") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                            else -> navController.navigate("coming/${section.label}") {
-                                popUpTo("library") { inclusive = false }
-                                launchSingleTop = true
-                            }
+                        }
+                    )
+                }
+            }
+
+            pendingCloudRestore?.let { (_, summary) ->
+                RestoreCloudConfirmDialog(
+                    summary = summary,
+                    busy = syncBusy,
+                    onDismiss = { authViewModel.cancelCloudRestore() },
+                    onConfirm = {
+                        authViewModel.confirmCloudRestore {
+                            youtubeViewModel.reloadFromRepository()
                         }
                     }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun RestoreCloudConfirmDialog(
+    summary: BackupSummary,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    val dateLabel = remember(summary.exportedAtMs) {
+        if (summary.exportedAtMs > 0L) {
+            SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date(summary.exportedAtMs))
+        } else {
+            "Fecha reciente"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Text(
+                text = "Respaldo encontrado en tu cuenta",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Tu cuenta tiene un respaldo en la nube ($dateLabel). ¿Deseas restaurarlo en este dispositivo?",
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 13.5.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "• Favoritos: ${summary.favoritesCount}\n" +
+                        "• Playlists: ${summary.playlistsCount}\n" +
+                        "• Recientes YouTube: ${summary.youtubeRecentsCount}\n" +
+                        "• Historial Para ti: ${summary.youtubeHistoryCount}\n" +
+                        "• Reproducciones locales: ${summary.localPlayCountsCount}",
+                    color = theme.soft,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = GurruBackground
+                )
+            ) {
+                Text(if (busy) "Restaurando…" else "Restaurar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) {
+                Text("Mantener locales", color = theme.soft)
+            }
+        }
+    )
 }

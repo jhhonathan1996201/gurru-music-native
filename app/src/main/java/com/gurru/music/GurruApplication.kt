@@ -3,6 +3,7 @@ package com.gurru.music
 import android.app.Application
 import android.content.ContentValues
 import android.provider.MediaStore
+import com.gurru.music.data.AuthRepository
 import com.gurru.music.data.DownloadRepository
 import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.FeedbackRepository
@@ -36,6 +37,7 @@ class GurruApplication : Application() {
         PlaylistRepository.init(this)          // Playlists personalizadas (local y YouTube)
         FeedbackRepository.init(this)          // Retroalimentación en Ajustes
         FeedbackSyncScheduler.enqueueIfPending(this)
+        AuthRepository.init(this)              // Cuenta de usuario opcional (Firebase Auth)
     }
 
     private fun installCrashLog() {

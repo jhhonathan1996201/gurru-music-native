@@ -32,6 +32,10 @@ function createMockD1() {
           return stmt;
         },
         async first<T>() {
+          if (sql.includes("WHERE ticket_id = ? LIMIT 1")) {
+            const found = rows.find((r) => r.ticket_id === bound[0]);
+            return (found ?? null) as T | null;
+          }
           if (sql.includes("WHERE client_ref = ?")) {
             const found = rows.find((r) => r.client_ref === bound[0]);
             return (found ? { ticket_id: found.ticket_id, created_at: found.created_at } : null) as T | null;
@@ -83,6 +87,13 @@ function createMockD1() {
             const row = rows.find((r) => r.ticket_id === ticketId);
             if (!row) return { meta: { changes: 0 } };
             row.status = newStatus;
+            return { meta: { changes: 1 } };
+          }
+          if (sql.startsWith("DELETE FROM feedback_reports WHERE ticket_id = ?")) {
+            const [ticketId] = bound as [string];
+            const idx = rows.findIndex((r) => r.ticket_id === ticketId);
+            if (idx < 0) return { meta: { changes: 0 } };
+            rows.splice(idx, 1);
             return { meta: { changes: 1 } };
           }
           return { meta: { changes: 0 } };
@@ -351,5 +362,33 @@ describe("Gurru Music Feedback Worker", () => {
     );
     expect(patchRes.status).toBe(200);
     expect(db.rows[0].status).toBe("resolved");
+
+    const detailRes = await worker.fetch(
+      new Request(`https://worker.example/api/admin/feedback/${ticketId}`, {
+        headers: { Authorization: "Bearer secret-admin-token" },
+      }),
+      env,
+      ctx
+    );
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as { item: { ticket_id: string } };
+    expect(detailJson.item.ticket_id).toBe(ticketId);
+
+    const adminHtmlRes = await worker.fetch(new Request("https://worker.example/admin"), env, ctx);
+    expect(adminHtmlRes.status).toBe(200);
+    const html = await adminHtmlRes.text();
+    expect(html).toContain("Gurru Music");
+    expect(html).not.toContain("Mejorar caché offline");
+
+    const delRes = await worker.fetch(
+      new Request(`https://worker.example/api/admin/feedback/${ticketId}`, {
+        method: "DELETE",
+        headers: { Authorization: "Bearer secret-admin-token" },
+      }),
+      env,
+      ctx
+    );
+    expect(delRes.status).toBe(200);
+    expect(db.rows).toHaveLength(0);
   });
 });

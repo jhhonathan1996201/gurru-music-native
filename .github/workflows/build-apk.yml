@@ -19,6 +19,16 @@ jobs:
         run: chmod +x gradlew
       - name: Decode release keystore
         run: printf '%s' "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > release.keystore
+      - name: Decode google-services.json (if configured)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+            echo "google-services.json configurado ($(wc -c < app/google-services.json) bytes)"
+          else
+            echo "Sin GOOGLE_SERVICES_JSON_BASE64: compilando sin Firebase"
+          fi
       - name: Build release APK
         run: ./gradlew assembleRelease
         env:

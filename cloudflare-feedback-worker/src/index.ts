@@ -1,3 +1,5 @@
+import { ADMIN_PANEL_HTML } from "./adminHtml";
+
 const MAX_BODY_BYTES = 750_000;
 const MAX_SCREENSHOT_B64_CHARS = 520_000;
 const ALLOWED_CATEGORIES = new Set(["BUG", "SUGGESTION", "IMPROVEMENT", "OTHER"]);
@@ -446,6 +448,20 @@ export default {
       return handleSubmitFeedback(request, env, ctx);
     }
 
+    if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/")) {
+      return new Response(ADMIN_PANEL_HTML, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Frame-Options": "DENY",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy":
+            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none';",
+        },
+      });
+    }
+
     if (request.method === "GET" && url.pathname === "/api/admin/feedback") {
       if (!(await authorizeAdmin(request, env))) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
@@ -457,7 +473,8 @@ export default {
             .prepare(
               `SELECT ticket_id, category, rating, message, contact_email, app_version,
                       device_info, context_summary, status, created_at,
-                      CASE WHEN screenshot_base64 IS NOT NULL AND screenshot_base64 != '' THEN 1 ELSE 0 END AS has_screenshot
+                      CASE WHEN screenshot_base64 IS NOT NULL AND screenshot_base64 != '' THEN 1 ELSE 0 END AS has_screenshot,
+                      CASE WHEN crash_log IS NOT NULL AND crash_log != '' THEN 1 ELSE 0 END AS has_crash_log
                FROM feedback_reports WHERE status = ? ORDER BY created_at DESC LIMIT ?`
             )
             .bind(statusFilter, limit)
@@ -466,12 +483,54 @@ export default {
             .prepare(
               `SELECT ticket_id, category, rating, message, contact_email, app_version,
                       device_info, context_summary, status, created_at,
-                      CASE WHEN screenshot_base64 IS NOT NULL AND screenshot_base64 != '' THEN 1 ELSE 0 END AS has_screenshot
+                      CASE WHEN screenshot_base64 IS NOT NULL AND screenshot_base64 != '' THEN 1 ELSE 0 END AS has_screenshot,
+                      CASE WHEN crash_log IS NOT NULL AND crash_log != '' THEN 1 ELSE 0 END AS has_crash_log
                FROM feedback_reports ORDER BY created_at DESC LIMIT ?`
             )
             .bind(limit)
             .all();
       return jsonResponse({ ok: true, items: rows.results ?? [] });
+    }
+
+    if (request.method === "GET" && url.pathname.startsWith("/api/admin/feedback/")) {
+      if (!(await authorizeAdmin(request, env))) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+      const ticketId = cleanString(url.pathname.slice("/api/admin/feedback/".length), 32);
+      if (!ticketId) {
+        return jsonResponse({ ok: false, error: "Missing ticketId" }, 400);
+      }
+      const row = await env.FEEDBACK_DB
+        .prepare(
+          `SELECT ticket_id, category, rating, message, contact_email, app_version,
+                  device_info, context_summary, crash_log, screenshot_base64, screenshot_mime,
+                  status, created_at
+           FROM feedback_reports WHERE ticket_id = ? LIMIT 1`
+        )
+        .bind(ticketId)
+        .first();
+      if (!row) {
+        return jsonResponse({ ok: false, error: "Not found" }, 404);
+      }
+      return jsonResponse({ ok: true, item: row });
+    }
+
+    if (request.method === "DELETE" && url.pathname.startsWith("/api/admin/feedback/")) {
+      if (!(await authorizeAdmin(request, env))) {
+        return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+      const ticketId = cleanString(url.pathname.slice("/api/admin/feedback/".length), 32);
+      if (!ticketId) {
+        return jsonResponse({ ok: false, error: "Missing ticketId" }, 400);
+      }
+      const result = await env.FEEDBACK_DB
+        .prepare("DELETE FROM feedback_reports WHERE ticket_id = ?")
+        .bind(ticketId)
+        .run();
+      if ((result.meta?.changes ?? 0) === 0) {
+        return jsonResponse({ ok: false, error: "Not found" }, 404);
+      }
+      return jsonResponse({ ok: true, ticketId, deleted: true });
     }
 
     if (request.method === "PATCH" && url.pathname.startsWith("/api/admin/feedback/")) {

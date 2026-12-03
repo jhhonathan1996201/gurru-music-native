@@ -30,12 +30,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Upload
@@ -92,10 +96,16 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     playerViewModel: PlayerViewModel,
     youtubeViewModel: YoutubeViewModel? = null,
+    authViewModel: AuthViewModel? = null,
+    onOpenAuth: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
     val currentTheme by viewModel.theme.collectAsState()
+    val currentUser = authViewModel?.currentUser?.collectAsState()?.value
+    val lastCloudSyncMs = authViewModel?.lastCloudSyncMs?.collectAsState()?.value ?: 0L
+    val syncBusy = authViewModel?.syncBusy?.collectAsState()?.value ?: false
+    val syncStatusMessage = authViewModel?.syncStatusMessage?.collectAsState()?.value
     val feedbackEntries by viewModel.feedbackEntries.collectAsState()
     val feedbackSending by viewModel.feedbackSending.collectAsState()
     val feedbackStatusMessage by viewModel.feedbackStatusMessage.collectAsState()
@@ -123,6 +133,7 @@ fun SettingsScreen(
     if (showFeedbackDialog) {
         FeedbackDialog(
             hasCrashLog = viewModel.hasRecentCrashLog(),
+            initialContactEmail = currentUser?.email.orEmpty(),
             onDismiss = { showFeedbackDialog = false },
             onSubmit = { category, rating, message, contactEmail, includeDiag, screenshotUri ->
                 showFeedbackDialog = false
@@ -166,6 +177,212 @@ fun SettingsScreen(
                 color = Color.White,
                 modifier = Modifier.padding(top = 20.dp, bottom = 16.dp)
             )
+        }
+        if (authViewModel != null) {
+            item {
+                Text(
+                    text = "Cuenta y nube",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.soft,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                if (currentUser == null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 22.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(GurruRowBackground)
+                            .border(1.dp, theme.soft.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                            .padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.AccountCircle,
+                                contentDescription = null,
+                                tint = theme.accent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Modo invitado",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    text = "Inicia sesión con correo o Google para sincronizar favoritos, playlists e historial en la nube.",
+                                    color = theme.soft.copy(alpha = 0.85f),
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(theme.accent.copy(alpha = 0.18f))
+                                .clickable(onClick = onOpenAuth)
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Iniciar sesión o crear cuenta",
+                                color = theme.accent,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
+                        if (!syncStatusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = syncStatusMessage,
+                                color = theme.soft,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
+                    val lastSyncText = remember(lastCloudSyncMs) {
+                        if (lastCloudSyncMs > 0L) {
+                            "Última sincronización: " + SimpleDateFormat(
+                                "dd/MM/yyyy HH:mm",
+                                Locale.getDefault()
+                            ).format(Date(lastCloudSyncMs))
+                        } else {
+                            "Sin sincronización en la nube aún"
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 22.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(GurruRowBackground)
+                            .border(1.dp, theme.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .background(theme.accent.copy(alpha = 0.22f), CircleShape)
+                                    .border(1.dp, theme.accent, CircleShape)
+                            ) {
+                                Text(
+                                    text = currentUser.displayName.take(1).uppercase(),
+                                    color = theme.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = currentUser.displayName,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${currentUser.email} · ${currentUser.provider}",
+                                    color = theme.soft,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { authViewModel.signOut() },
+                                enabled = !syncBusy,
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Logout,
+                                    contentDescription = "Cerrar sesión",
+                                    tint = theme.soft.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = lastSyncText,
+                            color = theme.soft.copy(alpha = 0.78f),
+                            fontSize = 11.5.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(theme.accent.copy(alpha = 0.18f))
+                                    .clickable(enabled = !syncBusy) { authViewModel.uploadBackupNow() }
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudUpload,
+                                    contentDescription = null,
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (syncBusy) "Sincronizando…" else "Subir nube",
+                                    color = theme.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(GurruDialogFieldBackground)
+                                    .border(1.dp, theme.soft.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                                    .clickable(enabled = !syncBusy) { authViewModel.requestRestoreFromCloud() }
+                                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Restaurar",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                        if (!syncStatusMessage.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = syncStatusMessage,
+                                color = theme.soft,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
         }
         item {
             Text(
@@ -621,6 +838,7 @@ fun SettingsScreen(
 @Composable
 private fun FeedbackDialog(
     hasCrashLog: Boolean,
+    initialContactEmail: String = "",
     onDismiss: () -> Unit,
     onSubmit: (FeedbackCategory, Int, String, String, Boolean, Uri?) -> Unit
 ) {
@@ -628,7 +846,7 @@ private fun FeedbackDialog(
     var category by remember { mutableStateOf(FeedbackCategory.SUGGESTION) }
     var rating by remember { mutableIntStateOf(5) }
     var message by remember { mutableStateOf("") }
-    var contactEmail by remember { mutableStateOf("") }
+    var contactEmail by remember(initialContactEmail) { mutableStateOf(initialContactEmail) }
     var includeDiagnostics by remember { mutableStateOf(true) }
     var screenshotUri by remember { mutableStateOf<Uri?>(null) }
 

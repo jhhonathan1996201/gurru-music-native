@@ -1,5 +1,11 @@
-﻿
-release.keystore
-cloudflare-feedback-worker/node_modules/
-cloudflare-feedback-worker/.wrangler/
-cloudflare-feedback-worker/.dev.vars
+# Archivos generados y locales (nunca se suben al repo).
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+app/google-services.json
