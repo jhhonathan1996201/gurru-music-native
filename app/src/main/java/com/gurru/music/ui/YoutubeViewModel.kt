@@ -8,6 +8,9 @@ import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.PlaylistRepository
 import com.gurru.music.data.Track
 import com.gurru.music.data.TrackOrigin
+import com.gurru.music.data.YoutubeCardItem
+import com.gurru.music.data.YoutubeHomeFeed
+import com.gurru.music.data.YoutubeMoodChip
 import com.gurru.music.data.YoutubePlayHistoryRepository
 import com.gurru.music.data.YoutubePlayedTrack
 import com.gurru.music.data.YoutubePlaylist
@@ -31,6 +34,25 @@ sealed class PrepareState {
     object Preparing : PrepareState()
     data class Error(val message: String, val result: YoutubeSearchResult) : PrepareState()
 }
+
+/* Estado de importación de una playlist desde URL/ID de YouTube. */
+sealed class PlaylistImportState {
+    object Idle      : PlaylistImportState()
+    object Importing : PlaylistImportState()
+    data class Success(val playlist: YoutubePlaylist) : PlaylistImportState()
+    data class Error(val message: String) : PlaylistImportState()
+}
+
+/* Estado para abrir un álbum o playlist pública/comunitaria desde Inicio. */
+data class BrowseCollectionState(
+    val title: String,
+    val subtitle: String,
+    val thumbnailUrl: String?,
+    val browseId: String,
+    val loading: Boolean = false,
+    val tracks: List<YoutubeSearchResult> = emptyList(),
+    val error: String? = null
+)
 
 /* ViewModel de la pestaña YouTube. Gestiona búsqueda, reproducción,
    radio automática y persistencia de la última búsqueda. */
@@ -64,6 +86,22 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
     private val _loadingRecommendations = MutableStateFlow(false)
     val loadingRecommendations: StateFlow<Boolean> = _loadingRecommendations.asStateFlow()
 
+    /* Pantalla de Inicio estilo YouTube Music + importación de playlists */
+    private val _homeFeed = MutableStateFlow(YoutubeHomeFeed())
+    val homeFeed: StateFlow<YoutubeHomeFeed> = _homeFeed.asStateFlow()
+
+    private val _loadingHome = MutableStateFlow(false)
+    val loadingHome: StateFlow<Boolean> = _loadingHome.asStateFlow()
+
+    private val _selectedMoodChip = MutableStateFlow<YoutubeMoodChip?>(null)
+    val selectedMoodChip: StateFlow<YoutubeMoodChip?> = _selectedMoodChip.asStateFlow()
+
+    private val _importState = MutableStateFlow<PlaylistImportState>(PlaylistImportState.Idle)
+    val importState: StateFlow<PlaylistImportState> = _importState.asStateFlow()
+
+    private val _openCollection = MutableStateFlow<BrowseCollectionState?>(null)
+    val openCollection: StateFlow<BrowseCollectionState?> = _openCollection.asStateFlow()
+
     /* Tarjeta del artista oficial para la búsqueda */
     private val _artistCard = MutableStateFlow<ArtistCardData?>(null)
     val artistCard: StateFlow<ArtistCardData?> = _artistCard.asStateFlow()
@@ -94,8 +132,162 @@ class YoutubeViewModel(application: Application) : AndroidViewModel(application)
             _artistCard.value = card
             _suggestedArtist.value = card?.name
             refreshRecommendations(force = true)
+            loadHomeFeed(force = false)
         }
     }
+
+    // ── Pantalla de Inicio e Importación de Playlists ─────────────────────────
+
+    fun loadHomeFeed(force: Boolean = false) {
+        if (_loadingHome.value) return
+        val current = _homeFeed.value
+        val hasBaseFeed = current.quickPicks.isNotEmpty() ||
+            current.trending.isNotEmpty() ||
+            current.communityPlaylists.isNotEmpty()
+        if (!force && hasBaseFeed) return
+
+        viewModelScope.launch {
+            _loadingHome.value = true
+            try {
+                val fresh = withContext(Dispatchers.IO) { YoutubeRepository.fetchHomeFeed(null) }
+                _homeFeed.value = _homeFeed.value.copy(
+                    chips = if (fresh.chips.isNotEmpty()) fresh.chips else _homeFeed.value.chips,
+                    quickPicks = fresh.quickPicks,
+                    trending = fresh.trending,
+                    communityPlaylists = fresh.communityPlaylists,
+                    newReleases = fresh.newReleases,
+                    newVideos = fresh.newVideos
+                )
+            } catch (_: Exception) {
+            } finally {
+                _loadingHome.value = false
+            }
+        }
+    }
+
+    fun selectMoodChip(chip: YoutubeMoodChip?) {
+        if (chip == null || _selectedMoodChip.value?.title == chip.title) {
+            _selectedMoodChip.value = null
+            _homeFeed.value = _homeFeed.value.copy(moodSections = emptyList())
+            loadHomeFeed(force = false)
+            return
+        }
+        _selectedMoodChip.value = chip
+        viewModelScope.launch {
+            _loadingHome.value = true
+            try {
+                val moodFeed = withContext(Dispatchers.IO) { YoutubeRepository.fetchHomeFeed(chip.params) }
+                _homeFeed.value = _homeFeed.value.copy(
+                    chips = if (moodFeed.chips.isNotEmpty()) moodFeed.chips else _homeFeed.value.chips,
+                    moodSections = moodFeed.moodSections
+                )
+            } catch (_: Exception) {
+            } finally {
+                _loadingHome.value = false
+            }
+        }
+    }
+
+    fun importYoutubePlaylist(
+        urlOrId: String,
+        customName: String? = null,
+        onImported: (YoutubePlaylist) -> Unit = {}
+    ) {
+        if (_importState.value is PlaylistImportState.Importing) return
+        viewModelScope.launch {
+            _importState.value = PlaylistImportState.Importing
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    YoutubeRepository.fetchYoutubePlaylist(urlOrId)
+                }
+                val finalName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: imported.title
+                val created = PlaylistRepository.importYoutubePlaylist(finalName, imported.tracks)
+                    ?: throw IllegalStateException("No se pudo guardar la playlist importada.")
+                _importState.value = PlaylistImportState.Success(created)
+                onImported(created)
+            } catch (e: Exception) {
+                _importState.value = PlaylistImportState.Error(
+                    e.message ?: "No se pudo importar la playlist de YouTube."
+                )
+            }
+        }
+    }
+
+    fun clearImportState() {
+        _importState.value = PlaylistImportState.Idle
+    }
+
+    fun openBrowseCard(card: YoutubeCardItem, onOpenPlayer: () -> Unit) {
+        val vid = card.videoId
+        val bid = card.browseId
+        if (bid == null && vid != null) {
+            val track = YoutubeSearchResult(
+                videoId = vid,
+                title = card.title,
+                artist = card.subtitle.ifBlank { "YouTube Music" },
+                durationSec = 0.0,
+                thumbnailUrl = card.thumbnailUrl
+            )
+            play(track, fromSearch = true, onOpenPlayer = onOpenPlayer)
+            return
+        }
+        if (bid.isNullOrBlank()) return
+
+        _openCollection.value = BrowseCollectionState(
+            title = card.title,
+            subtitle = card.subtitle,
+            thumbnailUrl = card.thumbnailUrl,
+            browseId = bid,
+            loading = true
+        )
+        viewModelScope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    YoutubeRepository.fetchBrowseCollection(
+                        browseId = bid,
+                        fallbackTitle = card.title,
+                        fallbackThumb = card.thumbnailUrl
+                    )
+                }
+                _openCollection.value = _openCollection.value?.let { cur ->
+                    if (cur.browseId == bid) {
+                        cur.copy(
+                            title = loaded.title.ifBlank { cur.title },
+                            thumbnailUrl = loaded.thumbnailUrl ?: cur.thumbnailUrl,
+                            loading = false,
+                            tracks = loaded.tracks,
+                            error = null
+                        )
+                    } else cur
+                }
+            } catch (e: Exception) {
+                _openCollection.value = _openCollection.value?.let { cur ->
+                    if (cur.browseId == bid) {
+                        cur.copy(
+                            loading = false,
+                            error = e.message ?: "No se pudieron cargar las canciones."
+                        )
+                    } else cur
+                }
+            }
+        }
+    }
+
+    fun closeBrowseCollection() {
+        _openCollection.value = null
+    }
+
+    fun saveOpenCollectionAsPlaylist(): YoutubePlaylist? {
+        val col = _openCollection.value ?: return null
+        if (col.tracks.isEmpty()) return null
+        return PlaylistRepository.importYoutubePlaylist(col.title, col.tracks)
+    }
+
+    fun playTrackList(
+        items: List<YoutubeSearchResult>,
+        startIndex: Int = 0,
+        onOpenPlayer: () -> Unit
+    ) = playYoutubeList(items, startIndex, onOpenPlayer)
 
     // ── Búsqueda ───────────────────────────────────────────────────────────────
 

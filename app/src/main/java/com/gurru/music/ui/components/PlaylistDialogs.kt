@@ -18,16 +18,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +48,7 @@ import com.gurru.music.data.LocalPlaylist
 import com.gurru.music.data.Track
 import com.gurru.music.data.YoutubePlaylist
 import com.gurru.music.data.YoutubeSearchResult
+import com.gurru.music.ui.PlaylistImportState
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.GurruDialogFieldBackground
@@ -396,6 +401,176 @@ fun AddToYoutubePlaylistDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cerrar", color = theme.soft)
+            }
+        }
+    )
+}
+
+@Composable
+fun ImportYoutubePlaylistDialog(
+    initialUrl: String = "",
+    importState: PlaylistImportState,
+    onImport: (url: String, customName: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    val clipboard = LocalClipboardManager.current
+    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var customName by remember { mutableStateOf("") }
+    val importing = importState is PlaylistImportState.Importing
+
+    LaunchedEffect(initialUrl) {
+        if (initialUrl.isNotBlank()) {
+            urlInput = initialUrl
+        }
+    }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedContainerColor = GurruDialogFieldBackground,
+        unfocusedContainerColor = GurruDialogFieldBackground,
+        focusedBorderColor = theme.accent,
+        unfocusedBorderColor = theme.soft.copy(alpha = 0.35f),
+        cursorColor = theme.accent
+    )
+
+    AlertDialog(
+        onDismissRequest = { if (!importing) onDismiss() },
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Text(
+                text = "Importar playlist de YouTube",
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp
+            )
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Pega el enlace de cualquier playlist de YouTube o YouTube Music (debe estar como Pública o No listada).",
+                    color = theme.soft.copy(alpha = 0.9f),
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    enabled = !importing,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "https://youtube.com/playlist?list=...",
+                            color = theme.soft.copy(alpha = 0.55f),
+                            fontSize = 13.sp
+                        )
+                    },
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(theme.accent.copy(alpha = 0.16f))
+                            .clickable(enabled = !importing) {
+                                clipboard.getText()?.text?.let { pasted ->
+                                    if (pasted.isNotBlank()) urlInput = pasted.trim()
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPaste,
+                            contentDescription = "Pegar enlace",
+                            tint = theme.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = "Pegar enlace",
+                            color = theme.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    enabled = !importing,
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "Nombre personalizado (opcional)",
+                            color = theme.soft.copy(alpha = 0.55f),
+                            fontSize = 13.sp
+                        )
+                    },
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (importing) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = theme.accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Cargando canciones de la playlist…",
+                            color = theme.soft,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+
+                if (importState is PlaylistImportState.Error) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = importState.message,
+                        color = Color(0xFFFF6B81),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onImport(urlInput.trim(), customName.trim().ifBlank { null }) },
+                enabled = !importing && urlInput.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = theme.accent,
+                    contentColor = GurruBackground
+                )
+            ) {
+                Text(
+                    text = if (importing) "Importando…" else "Importar",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !importing) {
+                Text("Cancelar", color = theme.soft)
             }
         }
     )

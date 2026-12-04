@@ -12,10 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -32,14 +31,12 @@ import androidx.compose.ui.unit.sp
 import com.gurru.music.ui.theme.LocalGurruTheme
 import com.gurru.music.ui.theme.gurruPillBrush
 
-/* Las 5 secciones de la barra inferior, igual que en la app actual.
-   En Fase 1 solo Biblioteca tiene contenido; las demás van a una
-   pantalla "Próximamente" hasta sus fases. */
+/* Las 4 secciones principales de la barra inferior:
+   Inicio (pantalla principal con YouTube / online) es la pestaña inicial. */
 enum class BottomSection(val label: String, val icon: ImageVector) {
-    DOWNLOADS("Descargas", Icons.Default.Download),
+    HOME("Inicio", Icons.Default.Home),
     LIBRARY("Biblioteca", Icons.Default.LibraryMusic),
-    YOUTUBE("YouTube", Icons.Default.PlayCircleFilled),
-    MIXES("Mezclas", Icons.Default.AutoAwesome),
+    DOWNLOADS("Descargas", Icons.Default.Download),
     SETTINGS("Ajustes", Icons.Default.Settings)
 }
 
@@ -79,11 +76,7 @@ fun BottomBar(
                     Icon(
                         imageVector = section.icon,
                         contentDescription = section.label,
-                        tint = when {
-                            section == BottomSection.YOUTUBE -> Color(0xFFFF4D6D)
-                            active -> theme.accent
-                            else -> theme.soft.copy(alpha = 0.75f)
-                        },
+                        tint = if (active) theme.accent else theme.soft.copy(alpha = 0.75f),
                         modifier = Modifier
                             .size(24.dp)
                             .padding(top = 7.dp)

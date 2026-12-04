@@ -149,6 +149,24 @@ object PlaylistRepository {
         }
     }
 
+    fun importYoutubePlaylist(name: String, tracks: List<YoutubeSearchResult>): YoutubePlaylist? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        synchronized(lock) {
+            val seenIds = HashSet<String>()
+            val cleanTracks = tracks.filter { it.videoId.isNotBlank() && seenIds.add(it.videoId) }
+            val created = YoutubePlaylist(
+                id = "yp-${UUID.randomUUID()}",
+                name = trimmed,
+                tracks = cleanTracks
+            )
+            val updated = listOf(created) + _youtubePlaylists.value
+            _youtubePlaylists.value = updated
+            saveYoutubeLocked(updated)
+            return created
+        }
+    }
+
     fun deleteYoutubePlaylist(playlistId: String) {
         synchronized(lock) {
             val updated = _youtubePlaylists.value.filterNot { it.id == playlistId }

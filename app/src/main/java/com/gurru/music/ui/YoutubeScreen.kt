@@ -1224,7 +1224,7 @@ fun YoutubeTrackRow(
    coincide con un artista. Muestra su foto oficial HD, nombre, oyentes/subtítulo
    y un botón estilizado para ver su Top 10 y discografía. */
 @Composable
-private fun ArtistCard(
+internal fun ArtistCard(
     artist: com.gurru.music.data.ArtistCardData,
     onClick: () -> Unit
 ) {

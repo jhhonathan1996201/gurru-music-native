@@ -1,6 +1,7 @@
 package com.gurru.music
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -42,6 +43,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.gurru.music.data.BackupSummary
+import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.ArtistScreen
 import com.gurru.music.ui.ArtistViewModel
@@ -50,12 +52,11 @@ import com.gurru.music.ui.AuthViewModel
 import com.gurru.music.ui.ComingSoonScreen
 import com.gurru.music.ui.DownloadsScreen
 import com.gurru.music.ui.DownloadsViewModel
+import com.gurru.music.ui.HomeScreen
 import com.gurru.music.ui.LibraryScreen
-import com.gurru.music.ui.MixesScreen
 import com.gurru.music.ui.PlayerScreen
 import com.gurru.music.ui.SettingsScreen
 import com.gurru.music.ui.SettingsViewModel
-import com.gurru.music.ui.YoutubeScreen
 import com.gurru.music.ui.YoutubeViewModel
 import com.gurru.music.ui.components.BottomBar
 import com.gurru.music.ui.components.BottomSection
@@ -63,6 +64,7 @@ import com.gurru.music.ui.components.MiniPlayer
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,6 +73,8 @@ import java.util.Locale
    Fase 3: YouTube online.
    Una sola Activity con Navigation Compose. */
 class MainActivity : ComponentActivity() {
+
+    private val sharedPlaylistUrl = MutableStateFlow<String?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -85,12 +89,36 @@ class MainActivity : ComponentActivity() {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        setContent { GurruApp() }
+        handleIncomingIntent(intent)
+        setContent {
+            val pendingImportUrl by sharedPlaylistUrl.collectAsState()
+            GurruApp(
+                pendingImportUrl = pendingImportUrl,
+                onConsumePendingImportUrl = { sharedPlaylistUrl.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+        if (YoutubeRepository.extractPlaylistId(sharedText) != null) {
+            sharedPlaylistUrl.value = sharedText
+        }
     }
 }
 
 @Composable
-fun GurruApp() {
+fun GurruApp(
+    pendingImportUrl: String? = null,
+    onConsumePendingImportUrl: () -> Unit = {}
+) {
     val playerViewModel: PlayerViewModel   = viewModel()
     val settingsViewModel: SettingsViewModel = viewModel()
     val youtubeViewModel: YoutubeViewModel = viewModel()   // Fase 3
@@ -122,21 +150,21 @@ fun GurruApp() {
         }
     }
 
-    val selectedSection = when {
-        route == "library" || route == "player" -> BottomSection.LIBRARY
-        route == "settings"                     -> BottomSection.SETTINGS
-        route == "mixes"                        -> BottomSection.MIXES
-        route == "youtube"                      -> BottomSection.YOUTUBE   // Fase 3
-        route == "downloads"                    -> BottomSection.DOWNLOADS // Descargas
-        route?.startsWith("artist/") == true    -> BottomSection.YOUTUBE   // Fase 4
-
-        route?.startsWith("coming/") == true -> when (
-            backStackEntry?.arguments?.getString("section")
-        ) {
-            "Mezclas"   -> BottomSection.MIXES
-            else        -> BottomSection.LIBRARY
+    LaunchedEffect(pendingImportUrl) {
+        if (!pendingImportUrl.isNullOrBlank()) {
+            navController.navigate("home") {
+                popUpTo("home") { inclusive = false }
+                launchSingleTop = true
+            }
         }
-        else -> BottomSection.LIBRARY
+    }
+
+    val selectedSection = when {
+        route == "home" || route?.startsWith("artist/") == true -> BottomSection.HOME
+        route == "library" || route == "player"                 -> BottomSection.LIBRARY
+        route == "downloads"                                    -> BottomSection.DOWNLOADS
+        route == "settings"                                     -> BottomSection.SETTINGS
+        else -> BottomSection.HOME
     }
 
     /* El tema de color guardado se provee a toda la app: al cambiarlo
@@ -151,9 +179,34 @@ fun GurruApp() {
             Column(modifier = Modifier.fillMaxSize()) {
                 NavHost(
                     navController    = navController,
-                    startDestination = "library",
+                    startDestination = "home",
                     modifier         = Modifier.weight(1f)
                 ) {
+                    composable("home") {
+                        HomeScreen(
+                            viewModel = youtubeViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            authViewModel = authViewModel,
+                            pendingImportUrl = pendingImportUrl,
+                            onConsumePendingImportUrl = onConsumePendingImportUrl,
+                            onOpenPlayer = { navController.navigate("player") },
+                            onOpenArtist = { artist ->
+                                navController.navigate("artist/${Uri.encode(artist)}")
+                            },
+                            onOpenAccount = {
+                                if (currentUser != null) {
+                                    navController.navigate("settings") {
+                                        popUpTo("home") { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                } else {
+                                    navController.navigate("auth") {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
+                    }
                     composable("library") {
                         LibraryScreen(
                             viewModel    = playerViewModel,
@@ -200,28 +253,11 @@ fun GurruApp() {
                             onDone = {
                                 val popped = navController.popBackStack()
                                 if (!popped) {
-                                    navController.navigate("library") {
+                                    navController.navigate("home") {
                                         popUpTo("auth") { inclusive = true }
                                         launchSingleTop = true
                                     }
                                 }
-                            }
-                        )
-                    }
-                    composable("mixes") {
-                        MixesScreen(
-                            viewModel    = playerViewModel,
-                            onOpenPlayer = { navController.navigate("player") }
-                        )
-                    }
-                    // ── Fase 3: YouTube online ──────────────────────────────
-                    composable("youtube") {
-                        YoutubeScreen(
-                            viewModel          = youtubeViewModel,
-                            downloadsViewModel = downloadsViewModel,
-                            onOpenPlayer       = { navController.navigate("player") },
-                            onOpenArtist       = { artist ->
-                                navController.navigate("artist/${Uri.encode(artist)}")
                             }
                         )
                     }
@@ -271,30 +307,20 @@ fun GurruApp() {
                         selected = selectedSection,
                         onSelect = { section ->
                             when (section) {
+                                BottomSection.HOME -> navController.navigate("home") {
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
                                 BottomSection.LIBRARY -> navController.navigate("library") {
-                                    popUpTo("library") { inclusive = false }
+                                    popUpTo("home") { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                BottomSection.DOWNLOADS -> navController.navigate("downloads") {
+                                    popUpTo("home") { inclusive = false }
                                     launchSingleTop = true
                                 }
                                 BottomSection.SETTINGS -> navController.navigate("settings") {
-                                    popUpTo("library") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                BottomSection.MIXES -> navController.navigate("mixes") {
-                                    popUpTo("library") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                // ── Pestaña Descargas ──────────────────────────
-                                BottomSection.DOWNLOADS -> navController.navigate("downloads") {
-                                    popUpTo("library") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                // ── Fase 3: ya no va a "Próximamente" ──────────
-                                BottomSection.YOUTUBE -> navController.navigate("youtube") {
-                                    popUpTo("library") { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                                else -> navController.navigate("coming/${section.label}") {
-                                    popUpTo("library") { inclusive = false }
+                                    popUpTo("home") { inclusive = false }
                                     launchSingleTop = true
                                 }
                             }
