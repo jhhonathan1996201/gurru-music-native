@@ -3,7 +3,10 @@ package com.gurru.music.player
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Looper
+import android.os.PowerManager
 import androidx.annotation.OptIn
 import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
@@ -67,11 +70,18 @@ object PlayerManager {
     private var radioSeedTrackId: String? = null
     private var awaitingRadioAutoAdvance = false
     private var lastRecordedYoutubeId: String? = null
+    private var nearEndPrefetchedTrackId: String? = null
+    private var transitionWakeLock: PowerManager.WakeLock? = null
+    private var transitionWifiLock: WifiManager.WifiLock? = null
 
     internal var metadataHintListener: ((MediaMetadata) -> Unit)? = null
+    internal var transitionStateListener: (() -> Unit)? = null
 
     @VisibleForTesting
     internal var relatedTracksFetcher: (suspend (Track) -> List<Track>)? = null
+
+    @VisibleForTesting
+    internal var streamUrlResolver: (suspend (videoId: String, forceRefresh: Boolean) -> String)? = null
 
     lateinit var player: ExoPlayer
         private set
@@ -90,6 +100,9 @@ object PlayerManager {
 
     private val _isResolvingTrack = MutableStateFlow(false)
     val isResolvingTrack: StateFlow<Boolean> = _isResolvingTrack.asStateFlow()
+
+    private val _isTransitioningYoutube = MutableStateFlow(false)
+    val isTransitioningYoutube: StateFlow<Boolean> = _isTransitioningYoutube.asStateFlow()
 
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
@@ -149,6 +162,7 @@ object PlayerManager {
                 }
             }
             _isResolvingTrack.value = false
+            updateTransitionState()
             _isPlaying.value = false
         }
 
@@ -259,9 +273,84 @@ object PlayerManager {
         radioSeedTrackId = null
         awaitingRadioAutoAdvance = false
         lastRecordedYoutubeId = null
+        nearEndPrefetchedTrackId = null
+        _isTransitioningYoutube.value = false
+        releaseTransitionLocks()
         serviceStarted = false
         metadataHintListener = null
+        transitionStateListener = null
         relatedTracksFetcher = null
+        streamUrlResolver = null
+    }
+
+    private fun updateTransitionState() {
+        val active = _isResolvingTrack.value || awaitingRadioAutoAdvance
+        val changed = _isTransitioningYoutube.value != active
+        _isTransitioningYoutube.value = active
+        if (active) {
+            acquireTransitionLocks()
+        } else {
+            releaseTransitionLocks()
+        }
+        if (changed) {
+            runOnMain { transitionStateListener?.invoke() }
+        }
+    }
+
+    private fun acquireTransitionLocks() {
+        if (!ownsPlayer || !::appContext.isInitialized) return
+        runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val lock = transitionWakeLock ?: pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "GurruMusic:YoutubeTransition"
+                ).also {
+                    it.setReferenceCounted(false)
+                    transitionWakeLock = it
+                }
+                if (!lock.isHeld) {
+                    lock.acquire(30_000L)
+                }
+            }
+        }
+        runCatching {
+            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null) {
+                val lock = transitionWifiLock ?: run {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wm.createWifiLock(mode, "GurruMusic:YoutubeTransitionWifi").also {
+                        it.setReferenceCounted(false)
+                        transitionWifiLock = it
+                    }
+                }
+                if (!lock.isHeld) {
+                    lock.acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseTransitionLocks() {
+        runCatching {
+            transitionWakeLock?.let { if (it.isHeld) it.release() }
+        }
+        runCatching {
+            transitionWifiLock?.let { if (it.isHeld) it.release() }
+        }
+    }
+
+    internal fun isYoutubeStreamUrlExpired(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (url.isBlank()) return true
+        val match = Regex("[?&]expire=(\\d+)").find(url) ?: return false
+        val expireSec = match.groupValues.getOrNull(1)?.toLongOrNull() ?: return false
+        // Renovar si faltan 2 minutos o menos para expirar
+        return (expireSec * 1000L) - nowMs <= 120_000L
     }
 
     private fun startPolling() {
@@ -283,6 +372,16 @@ object PlayerManager {
                             if (ownsPlayer && now - lastPersistMs >= 5_000L) {
                                 lastPersistMs = now
                                 persistPlaybackState()
+                            }
+                            val curTrack = _currentTrack.value
+                            val pos = _positionMs.value
+                            if (curTrack != null && curTrack.origin == TrackOrigin.YOUTUBE &&
+                                d > 30_000L && (d - pos) <= 25_000L &&
+                                nearEndPrefetchedTrackId != currentId
+                            ) {
+                                nearEndPrefetchedTrackId = currentId
+                                prefetchNextYoutubeTracks(_currentIndex.value, refreshIfExpired = true)
+                                ensureYoutubeRadioIfNeeded(curTrack, autoAdvanceWhenReady = false)
                             }
                         }
                     }
@@ -319,8 +418,11 @@ object PlayerManager {
         radioSeedTrackId = null
         awaitingRadioAutoAdvance = false
         lastRecordedYoutubeId = null
+        nearEndPrefetchedTrackId = null
         pendingRestorePositionMs = 0L
         consecutiveSkipCount = 0
+        _isResolvingTrack.value = false
+        updateTransitionState()
         val startIdx = synchronized(queueLock) {
             queueManager.setQueue(tracks, index)
             syncQueueStateLocked()
@@ -334,6 +436,7 @@ object PlayerManager {
        continuación" o desde los botones anterior/siguiente). */
     fun playAt(index: Int) {
         awaitingRadioAutoAdvance = false
+        nearEndPrefetchedTrackId = null
         pendingRestorePositionMs = 0L
         val target = synchronized(queueLock) {
             val played = queueManager.playAt(index)
@@ -347,6 +450,8 @@ object PlayerManager {
         if (target >= 0) {
             persistPlaybackState()
             runOnMain { loadAt(target) }
+        } else {
+            updateTransitionState()
         }
     }
 
@@ -375,15 +480,44 @@ object PlayerManager {
                 val nextIdx = synchronized(queueLock) { queueManager.nextIndex(autoAdvance = false) }
                 if (nextIdx != null) {
                     runOnMain { playAt(nextIdx) }
+                } else {
+                    updateTransitionState()
                 }
             }
         }
         return changed
     }
 
+    private suspend fun resolveYoutubeStreamUrl(videoId: String, forceRefresh: Boolean): String {
+        streamUrlResolver?.let { resolver ->
+            return resolver.invoke(videoId, forceRefresh)
+        }
+        return try {
+            if (forceRefresh) {
+                YoutubeRepository.getFreshStreamUrl(videoId)
+            } else {
+                val url = YoutubeRepository.getStreamUrl(videoId)
+                if (isYoutubeStreamUrlExpired(url)) {
+                    YoutubeRepository.getFreshStreamUrl(videoId)
+                } else {
+                    url
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (forceRefresh) {
+                YoutubeRepository.getFreshStreamUrl(videoId)
+            } else {
+                delay(700L)
+                YoutubeRepository.getFreshStreamUrl(videoId)
+            }
+        }
+    }
+
     /* Carga UNA sola canción en el reproductor y la pone a sonar.
        Si es una canción de YouTube que todavía no tiene resuelta su URL de audio (o expiró),
-       obtiene la URL de stream de forma asíncrona sin pausar ni tumbar el servicio en segundo plano. */
+       obtiene la URL de stream de forma asíncrona sin pausar en STATE_ENDED ni tumbar el servicio. */
     private fun loadAt(index: Int, forceRefreshUrl: Boolean = false) {
         val track = synchronized(queueLock) {
             queueManager.activeQueue.getOrNull(index)
@@ -399,21 +533,30 @@ object PlayerManager {
         _durationMs.value = initialDurationMs
         _positionMs.value = if (pendingRestorePositionMs > 0L) pendingRestorePositionMs else 0L
 
-        if (track.origin == TrackOrigin.YOUTUBE && (track.audioUri.isBlank() || forceRefreshUrl) && track.youtubeId != null) {
+        val needsStreamResolve = track.origin == TrackOrigin.YOUTUBE &&
+            track.youtubeId != null &&
+            (forceRefreshUrl || track.audioUri.isBlank() || isYoutubeStreamUrlExpired(track.audioUri))
+
+        if (needsStreamResolve) {
             _isResolvingTrack.value = true
-            if (::player.isInitialized) {
+            updateTransitionState()
+            // Si estábamos reproduciendo OTRA canción (salto manual), pausarla;
+            // si la anterior acaba de terminar (STATE_ENDED), NO pausar para no soltar el servicio foreground.
+            if (::player.isInitialized &&
+                player.playbackState == Player.STATE_READY &&
+                player.currentMediaItem?.mediaId != track.id
+            ) {
                 player.pause()
             }
             if (ownsPlayer) startServiceIfNeeded()
             metadataHintListener?.invoke(track.toMediaMetadata(initialDurationMs))
+            val ytId = track.youtubeId!!
             scope.launch {
                 try {
                     val streamUrl = withContext(Dispatchers.IO) {
-                        if (forceRefreshUrl) YoutubeRepository.getFreshStreamUrl(track.youtubeId)
-                        else YoutubeRepository.getStreamUrl(track.youtubeId)
+                        resolveYoutubeStreamUrl(ytId, forceRefreshUrl)
                     }
                     if (loadGeneration != gen) return@launch
-                    _isResolvingTrack.value = false
                     val updated = synchronized(queueLock) {
                         queueManager.updateTrackAudioUri(track.id, streamUrl)
                         syncQueueStateLocked()
@@ -430,14 +573,19 @@ object PlayerManager {
                             startServiceIfNeeded()
                             player.play()
                         }
+                        _isResolvingTrack.value = false
+                        updateTransitionState()
                         prefetchNextYoutubeTracks(index)
                         ensureYoutubeRadioIfNeeded(updated, autoAdvanceWhenReady = false)
                     } else {
+                        _isResolvingTrack.value = false
+                        updateTransitionState()
                         prefetchNextYoutubeTracks(index)
                     }
                 } catch (_: Exception) {
                     if (loadGeneration != gen) return@launch
                     _isResolvingTrack.value = false
+                    updateTransitionState()
                     val queueSize = _queue.value.size
                     val nextIdx = synchronized(queueLock) {
                         queueManager.nextIndex(autoAdvance = false)
@@ -461,6 +609,7 @@ object PlayerManager {
             startServiceIfNeeded()
             player.play()
         }
+        updateTransitionState()
 
         prefetchNextYoutubeTracks(index)
         ensureYoutubeRadioIfNeeded(track, autoAdvanceWhenReady = false)
@@ -488,6 +637,7 @@ object PlayerManager {
 
         if (autoAdvanceWhenReady) {
             awaitingRadioAutoAdvance = true
+            updateTransitionState()
         }
         if (radioJob?.isActive == true && radioSeedTrackId == track.id) {
             return
@@ -526,6 +676,7 @@ object PlayerManager {
                     radioSeedTrackId = null
                     if (awaitingRadioAutoAdvance) {
                         awaitingRadioAutoAdvance = false
+                        updateTransitionState()
                         if (::player.isInitialized && _currentTrack.value?.id == track.id) {
                             player.pause()
                         }
@@ -538,6 +689,7 @@ object PlayerManager {
                     radioSeedTrackId = null
                     if (awaitingRadioAutoAdvance) {
                         awaitingRadioAutoAdvance = false
+                        updateTransitionState()
                         if (::player.isInitialized && _currentTrack.value?.id == track.id) {
                             player.pause()
                         }
@@ -547,7 +699,7 @@ object PlayerManager {
         }
     }
 
-    private fun prefetchNextYoutubeTracks(currentIdx: Int) {
+    private fun prefetchNextYoutubeTracks(currentIdx: Int, refreshIfExpired: Boolean = false) {
         if (!ownsPlayer) return
         val candidates = synchronized(queueLock) {
             val active = queueManager.activeQueue
@@ -566,9 +718,15 @@ object PlayerManager {
         scope.launch(Dispatchers.IO) {
             for (nextTrack in candidates) {
                 val vid = nextTrack.youtubeId
-                if (nextTrack.origin == TrackOrigin.YOUTUBE && vid != null && nextTrack.audioUri.isBlank()) {
+                if (nextTrack.origin == TrackOrigin.YOUTUBE && vid != null &&
+                    (nextTrack.audioUri.isBlank() || (refreshIfExpired && isYoutubeStreamUrlExpired(nextTrack.audioUri)))
+                ) {
                     try {
-                        val url = YoutubeRepository.getStreamUrl(vid)
+                        val url = if (nextTrack.audioUri.isNotBlank() && isYoutubeStreamUrlExpired(nextTrack.audioUri)) {
+                            YoutubeRepository.getFreshStreamUrl(vid)
+                        } else {
+                            YoutubeRepository.getStreamUrl(vid)
+                        }
                         synchronized(queueLock) {
                             queueManager.updateTrackAudioUri(nextTrack.id, url)
                             syncQueueStateLocked()
@@ -724,7 +882,9 @@ object PlayerManager {
             radioSeedTrackId = null
             awaitingRadioAutoAdvance = false
             lastRecordedYoutubeId = null
+            nearEndPrefetchedTrackId = null
             _isResolvingTrack.value = false
+            updateTransitionState()
             pendingRestorePositionMs = 0L
             if (::player.isInitialized) {
                 player.stop()

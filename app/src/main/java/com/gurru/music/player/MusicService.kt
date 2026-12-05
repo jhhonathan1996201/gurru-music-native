@@ -118,11 +118,21 @@ class MusicService : MediaSessionService() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    delegate.onPlaybackStateChanged(playbackState)
+                    val effectiveState = if (PlayerManager.isTransitioningYoutube.value) {
+                        Player.STATE_BUFFERING
+                    } else {
+                        playbackState
+                    }
+                    delegate.onPlaybackStateChanged(effectiveState)
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    delegate.onPlayWhenReadyChanged(playWhenReady, reason)
+                    val effectivePlayWhenReady = if (PlayerManager.isTransitioningYoutube.value) {
+                        true
+                    } else {
+                        playWhenReady
+                    }
+                    delegate.onPlayWhenReadyChanged(effectivePlayWhenReady, reason)
                 }
 
                 override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
@@ -292,8 +302,20 @@ class MusicService : MediaSessionService() {
                 if (playWhenReady) PlayerManager.play() else PlayerManager.pause()
             }
 
+            override fun getPlaybackState(): Int {
+                if (PlayerManager.isTransitioningYoutube.value) return Player.STATE_BUFFERING
+                return super.getPlaybackState()
+            }
+
+            override fun getPlayWhenReady(): Boolean {
+                if (PlayerManager.isTransitioningYoutube.value) return true
+                return super.getPlayWhenReady()
+            }
+
             override fun stop() {
-                PlayerManager.stop()
+                // Bluetooth AVRCP / SystemUI / Media3 pueden enviar STOP al pausar o desconectar audífonos:
+                // pausamos sin borrar la cola ni el estado. Solo ACTION_STOP de la notificación borra todo.
+                PlayerManager.pause()
             }
 
             override fun seekTo(positionMs: Long) {
@@ -341,6 +363,15 @@ class MusicService : MediaSessionService() {
             val snapshot = synchronized(listenerMap) { listenerMap.values.toList() }
             snapshot.forEach { wrapper ->
                 wrapper.onMediaMetadataChanged(metadata)
+            }
+        }
+        PlayerManager.transitionStateListener = {
+            val state = forwardingPlayer.playbackState
+            val ready = forwardingPlayer.playWhenReady
+            val snapshot = synchronized(listenerMap) { listenerMap.values.toList() }
+            snapshot.forEach { wrapper ->
+                wrapper.onPlaybackStateChanged(state)
+                wrapper.onPlayWhenReadyChanged(ready, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             }
         }
 
@@ -419,7 +450,8 @@ class MusicService : MediaSessionService() {
             p.playWhenReady ||
                 p.isPlaying ||
                 p.playbackState == Player.STATE_BUFFERING ||
-                PlayerManager.isResolvingTrack.value
+                PlayerManager.isResolvingTrack.value ||
+                PlayerManager.isTransitioningYoutube.value
             )
         if (!isActive) {
             // No borrar la cola del reproductor al quitar la app de recientes: solo detener el servicio si estaba en pausa
@@ -429,6 +461,7 @@ class MusicService : MediaSessionService() {
 
     override fun onDestroy() {
         PlayerManager.metadataHintListener = null
+        PlayerManager.transitionStateListener = null
         PlayerManager.onServiceDestroyed()
         session?.release()
         session = null

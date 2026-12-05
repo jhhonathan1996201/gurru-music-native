@@ -20,6 +20,7 @@ import com.gurru.music.data.TrackOrigin
 import kotlinx.coroutines.delay
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -141,5 +142,69 @@ class PlayerManagerYoutubeAutoplayTest {
         PlayerManager.playQueue(listOf(first), 0)
         waitUntil(timeoutMs = 4_000L) { fetchCalls >= 2 }
         assertTrue(fetchCalls >= 2)
+    }
+
+    @Test
+    fun `isYoutubeStreamUrlExpired detects expired, near-expiry and fresh urls`() {
+        val nowMs = 1_700_000_000_000L
+        val expiredSec = (nowMs / 1000L) - 60L
+        val nearExpirySec = (nowMs / 1000L) + 90L // <= 120s
+        val freshSec = (nowMs / 1000L) + 3600L
+
+        assertTrue(PlayerManager.isYoutubeStreamUrlExpired("", nowMs))
+        assertTrue(
+            PlayerManager.isYoutubeStreamUrlExpired(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=$expiredSec&itag=140",
+                nowMs
+            )
+        )
+        assertTrue(
+            PlayerManager.isYoutubeStreamUrlExpired(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=$nearExpirySec&itag=140",
+                nowMs
+            )
+        )
+        assertFalse(
+            PlayerManager.isYoutubeStreamUrlExpired(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=$freshSec&itag=140",
+                nowMs
+            )
+        )
+        assertFalse(PlayerManager.isYoutubeStreamUrlExpired("test://yt/v1", nowMs))
+    }
+
+    @Test
+    fun `resolving next youtube track with blank audioUri keeps transitioning active and auto-advances without losing queue`() {
+        val first = ytTrack(101)
+        val secondLazy = ytTrack(102).copy(audioUri = "")
+        var sawTransitioning = false
+
+        PlayerManager.streamUrlResolver = { vid, _ ->
+            if (PlayerManager.isTransitioningYoutube.value) {
+                sawTransitioning = true
+            }
+            delay(160)
+            "test://yt/$vid"
+        }
+
+        PlayerManager.playQueue(listOf(first, secondLazy), 0)
+        TestPlayerRunHelper.runUntilPlaybackState(testPlayer, Player.STATE_ENDED)
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(
+            "Al terminar la primera canción debe quedar en transición sin perder cola",
+            PlayerManager.isTransitioningYoutube.value || sawTransitioning
+        )
+
+        waitUntil(timeoutMs = 4_000L) {
+            PlayerManager.currentTrack.value?.id == "youtube-v102" &&
+                testPlayer.playbackState == Player.STATE_READY &&
+                !PlayerManager.isTransitioningYoutube.value
+        }
+
+        assertEquals(2, PlayerManager.queue.value.size)
+        assertEquals("youtube-v102", PlayerManager.currentTrack.value?.id)
+        assertTrue("Debe reproducir automáticamente la segunda canción", testPlayer.playWhenReady)
+        assertTrue("Debe haberse activado el estado de transición", sawTransitioning)
     }
 }

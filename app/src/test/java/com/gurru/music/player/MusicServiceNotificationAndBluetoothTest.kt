@@ -545,6 +545,8 @@ class MusicServiceNotificationAndBluetoothTest {
             ShadowLooper.idleMainLooper()
             assertEquals("youtube-xyz", PlayerManager.currentTrack.value?.id)
             assertFalse("Debe pausar el audio anterior mientras resuelve YouTube", testPlayer.playWhenReady)
+            assertEquals(Player.STATE_BUFFERING, session.player.playbackState)
+            assertTrue("MusicService debe mantener playWhenReady=true durante transición YouTube", session.player.playWhenReady)
             assertEquals("Stream Perezoso", session.player.mediaMetadata.title?.toString())
             assertEquals(
                 "https://i.ytimg.com/vi/xyz/hqdefault.jpg",
@@ -562,5 +564,26 @@ class MusicServiceNotificationAndBluetoothTest {
             media3Controller.release()
             ShadowLooper.idleMainLooper()
         }
+    }
+
+    @Test
+    fun externalStopCommandPausesWithoutClearingQueue() {
+        val session = startServiceAndGetSession()
+        val track1 = sampleTrack(id = "bt-stop-1", title = "Canción Uno", artist = "Artista Uno", durationSec = 180.0)
+        val track2 = sampleTrack(id = "bt-stop-2", title = "Canción Dos", artist = "Artista Dos", durationSec = 200.0)
+
+        PlayerManager.playQueue(listOf(track1, track2), 0)
+        TestPlayerRunHelper.runUntilPlaybackState(testPlayer, Player.STATE_READY)
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(testPlayer.playWhenReady)
+
+        // Simula STOP externo de Bluetooth AVRCP / Media3: NO debe vaciar la cola
+        session.player.stop()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse("STOP externo debe pausar el reproductor", testPlayer.playWhenReady)
+        assertEquals(2, PlayerManager.queue.value.size)
+        assertEquals("bt-stop-1", PlayerManager.currentTrack.value?.id)
     }
 }
