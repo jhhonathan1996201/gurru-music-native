@@ -1,0 +1,19 @@
+{
+  "$schema": "../cloudflare-feedback-worker/node_modules/wrangler/config-schema.json",
+  "name": "gurru-music",
+  "compatibility_date": "2026-12-06",
+  "assets": {
+    "directory": "./public"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

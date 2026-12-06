@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gurru Music — Reproductor de Música para Android sin Anuncios</title>
+  <meta name="description" content="Escucha música online de YouTube, importa tus playlists, reproduce tu biblioteca local, descarga canciones en .m4a y sincroniza tus listas gratis y sin anuncios en Android." />
+  <meta name="theme-color" content="#05091A" />
+
+  <!-- Open Graph / WhatsApp / Redes sociales -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Gurru Music — Tu música sin límites ni anuncios" />
+  <meta property="og:description" content="Música online estilo YouTube Music, biblioteca local, descargas offline .m4a, letras en vivo y respaldo opcional en la nube. Gratis para Android." />
+  <meta property="og:image" content="https://gurru-music.gurru-music.workers.dev/logo.png" />
+  <meta property="og:url" content="https://gurru-music.gurru-music.workers.dev/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Gurru Music para Android" />
+  <meta name="twitter:description" content="Reproductor nativo de música online + local para Android, rápido y sin anuncios." />
+  <meta name="twitter:image" content="https://gurru-music.gurru-music.workers.dev/logo.png" />
+
+  <link rel="icon" type="image/png" href="/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1" aria-hidden="true"></div>
+  <div class="bg-orb orb-2" aria-hidden="true"></div>
+
+  <!-- Navbar -->
+  <header class="navbar" id="top">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="/logo.png" alt="Logo Gurru Music" class="brand-logo" width="40" height="40" />
+        <span class="brand-name">Gurru <span>Music</span></span>
+      </a>
+
+      <nav class="nav-links" aria-label="Navegación principal">
+        <a href="#funciones">Funciones</a>
+        <a href="#instalar">Cómo instalar</a>
+        <a href="#novedades">Novedades</a>
+        <a href="#faq">Preguntas</a>
+      </nav>
+
+      <div class="nav-actions">
+        <a href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest/download/gurru-music-v1.0.54-release.apk" class="btn btn-primary btn-sm apk-download-link" rel="noopener">
+          Descargar APK
+        </a>
+        <button class="menu-toggle" id="menuToggle" type="button" aria-label="Abrir menú" aria-expanded="false">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-menu" id="mobileMenu" hidden>
+      <a href="#funciones">Funciones</a>
+      <a href="#instalar">Cómo instalar</a>
+      <a href="#novedades">Novedades</a>
+      <a href="#faq">Preguntas</a>
+      <a href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest/download/gurru-music-v1.0.54-release.apk" class="btn btn-primary apk-download-link" rel="noopener">
+        Descargar APK Oficial
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-badge">
+            <span class="pulse-dot"></span>
+            <span id="releaseBadgeText">v1.0.54 · Android 7.0+ · Gratis y sin anuncios</span>
+          </div>
+
+          <h1>Tu música <span class="gradient-text">sin límites</span>.<br />Online, local y sin anuncios.</h1>
+
+          <p class="hero-subtitle">
+            Reproduce música en streaming de YouTube Music, importa tus playlists con un toque, escucha tu biblioteca local con la pantalla apagada y descarga canciones en <code>.m4a</code> con carátula HD.
+          </p>
+
+          <div class="hero-ctas">
+            <a href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest/download/gurru-music-v1.0.54-release.apk" class="btn btn-primary btn-lg apk-download-link" rel="noopener">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span>Descargar para Android (.apk)</span>
+            </a>
+
+            <a href="#funciones" class="btn btn-ghost btn-lg">
+              Explorar funciones
+            </a>
+          </div>
+
+          <p class="apk-meta" id="apkMetaText">
+            Versión <strong id="apkVersion">v1.0.54</strong> · <span id="apkSize">18.6 MB</span> · APK oficial firmado · Sin registro obligatorio
+          </p>
+
+          <!-- Selector de temas interactivo -->
+          <div class="theme-picker-card">
+            <span class="theme-picker-label">Personaliza tu color dentro de la app:</span>
+            <div class="theme-swatches" role="group" aria-label="Temas de color de Gurru Music">
+              <button class="swatch active" data-theme="cyan" data-accent="#00E5FF" data-soft="#A5D8FF" data-glow="rgba(0, 229, 255, 0.35)" title="Azul Neón" type="button"></button>
+              <button class="swatch" data-theme="purple" data-accent="#B388FF" data-soft="#DCC6FF" data-glow="rgba(179, 136, 255, 0.35)" title="Morado Neón" type="button"></button>
+              <button class="swatch" data-theme="emerald" data-accent="#00E676" data-soft="#A8F5C8" data-glow="rgba(0, 230, 118, 0.34)" title="Esmeralda" type="button"></button>
+              <button class="swatch" data-theme="red" data-accent="#FF5252" data-soft="#FFB4B4" data-glow="rgba(255, 82, 82, 0.34)" title="Rojo Fuego" type="button"></button>
+              <button class="swatch" data-theme="pink" data-accent="#FF4D8D" data-soft="#FFB3CE" data-glow="rgba(255, 77, 141, 0.34)" title="Rosa Neón" type="button"></button>
+              <button class="swatch" data-theme="gold" data-accent="#FFD54F" data-soft="#FFECB3" data-glow="rgba(255, 213, 79, 0.34)" title="Dorado" type="button"></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mockup interactivo del teléfono -->
+        <div class="hero-visual">
+          <div class="phone-frame" aria-label="Vista previa interactiva de Gurru Music">
+            <div class="phone-notch"></div>
+            <div class="phone-screen">
+              <div class="app-topbar">
+                <div class="app-brand-mini">
+                  <img src="/logo.png" alt="" width="24" height="24" />
+                  <span>Gurru Music</span>
+                </div>
+                <div class="app-icons-mini">
+                  <span class="mini-pill">Buscar</span>
+                  <span class="mini-avatar">G</span>
+                </div>
+              </div>
+
+              <div class="app-subtabs">
+                <span class="active">Inicio</span>
+                <span>Me gusta</span>
+                <span>Mis listas</span>
+              </div>
+
+              <div class="mood-row">
+                <span class="mood-chip selected">Actívate</span>
+                <span class="mood-chip">Entrenamiento</span>
+                <span class="mood-chip">Fiesta</span>
+                <span class="mood-chip">Relajación</span>
+              </div>
+
+              <div class="section-mini-head">
+                <div>
+                  <small>EMPIEZA A ESCUCHAR AHORA</small>
+                  <strong>Selección rápida</strong>
+                </div>
+                <span class="play-all-chip">Reproducir todo</span>
+              </div>
+
+              <div class="track-list-mini">
+                <div class="track-mini">
+                  <div class="track-thumb t1">GM</div>
+                  <div class="track-info">
+                    <strong>Midnight Drive</strong>
+                    <span>Synthwave Radio · 3:42</span>
+                  </div>
+                  <div class="eq-bars" aria-hidden="true"><span></span><span></span><span></span></div>
+                </div>
+                <div class="track-mini">
+                  <div class="track-thumb t2">YT</div>
+                  <div class="track-info">
+                    <strong>Playlist Importada</strong>
+                    <span>YouTube Music · 48 canciones</span>
+                  </div>
+                  <span class="heart-mini">♥</span>
+                </div>
+                <div class="track-mini">
+                  <div class="track-thumb t3">HD</div>
+                  <div class="track-info">
+                    <strong>Modo Offline .m4a</strong>
+                    <span>Biblioteca Local · Alta calidad</span>
+                  </div>
+                  <span class="check-mini">✓</span>
+                </div>
+              </div>
+
+              <div class="mini-player-preview">
+                <div class="mp-cover">GM</div>
+                <div class="mp-text">
+                  <strong>Sonando ahora</strong>
+                  <span>Segundo plano + Bluetooth</span>
+                </div>
+                <button class="mp-play-btn" type="button" aria-label="Reproducir demo">▶</button>
+              </div>
+
+              <div class="app-bottom-bar">
+                <span class="active">Inicio</span>
+                <span>Biblioteca</span>
+                <span>Descargas</span>
+                <span>Ajustes</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Franja de ventajas -->
+    <section class="highlights">
+      <div class="container highlights-grid">
+        <div class="highlight-item">
+          <strong>0 Anuncios</strong>
+          <span>Música continua sin cortes comerciales</span>
+        </div>
+        <div class="highlight-item">
+          <strong>Nativo Kotlin</strong>
+          <span>Rápido, ligero (~18.5 MB) y fluido</span>
+        </div>
+        <div class="highlight-item">
+          <strong>Bluetooth + Lock Screen</strong>
+          <span>Controles completos en audífonos y notificación</span>
+        </div>
+        <div class="highlight-item">
+          <strong>Cuenta Opcional</strong>
+          <span>Úsala como invitado o respalda en la nube</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Funciones -->
+    <section class="section" id="funciones">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Todo en una sola app</span>
+          <h2>Diseñada para escuchar música como debe ser</h2>
+          <p>Combina lo mejor del streaming en línea con tu música guardada en el teléfono.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon">🎵</div>
+            <h3>Inicio estilo YouTube Music</h3>
+            <p>Explora selección rápida, tendencias, chips por estado de ánimo, álbumes nuevos, videos musicales y listas de la comunidad.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">📥</div>
+            <h3>Importa playlists de YouTube</h3>
+            <p>Pega el enlace de cualquier playlist pública o no listada —o comparte directo desde la app de YouTube— para traer todas sus canciones.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">💾</div>
+            <h3>Descargas offline en .m4a</h3>
+            <p>Guarda tus canciones favoritas directo en tu teléfono con carátula HD, nombre del álbum y etiquetas reales para escuchar sin internet.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🎤</div>
+            <h3>Letras sincronizadas en vivo</h3>
+            <p>Sigue la letra en tiempo real mientras suena cada canción, tanto en pistas locales como en música en línea.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🎧</div>
+            <h3>Segundo plano y Bluetooth</h3>
+            <p>Servicio nativo Media3 optimizado para seguir reproduciendo con la pantalla apagada y responder a botones de tus audífonos.</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">☁️</div>
+            <h3>Respaldo en la nube opcional</h3>
+            <p>Inicia sesión con Google o correo (o toca <em>Omitir</em>) para guardar tus favoritos, playlists e historial si cambias de teléfono.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cómo instalar -->
+    <section class="section section-alt" id="instalar">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Instalación en 1 minuto</span>
+          <h2>Cómo instalar Gurru Music en tu Android</h2>
+          <p>Al ser un APK oficial directo (fuera de Play Store), solo necesitas permitir la instalación una vez.</p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">1</div>
+            <h3>Descarga el APK</h3>
+            <p>Toca el botón de descarga para bajar el archivo oficial <code>gurru-music-v1.0.54-release.apk</code> directo a tu celular.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">2</div>
+            <h3>Autoriza la instalación</h3>
+            <p>Abre el archivo descargado; si Android lo pide, activa <strong>"Permitir desde esta fuente"</strong> en tu navegador o gestor de archivos.</p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">3</div>
+            <h3>¡Listo para escuchar!</h3>
+            <p>Inicia sesión con Google/Correo si quieres respaldo en la nube, o toca <strong>Omitir</strong> arriba a la derecha para entrar directo.</p>
+          </div>
+        </div>
+
+        <div class="install-cta-box">
+          <div>
+            <h3>¿Listo para probarla hoy?</h3>
+            <p>Descarga directa y verificada con certificado oficial de firma Android.</p>
+          </div>
+          <a href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest/download/gurru-music-v1.0.54-release.apk" class="btn btn-primary btn-lg apk-download-link" rel="noopener">
+            Descargar APK (<span class="apk-version-inline">v1.0.54</span>)
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Novedades -->
+    <section class="section" id="novedades">
+      <div class="container">
+        <div class="release-panel">
+          <div class="release-header">
+            <div>
+              <span class="eyebrow">Última actualización oficial</span>
+              <h2 id="releaseTitle">Gurru Music v1.0.54</h2>
+            </div>
+            <a id="releaseNotesLink" href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest" target="_blank" rel="noopener" class="btn btn-ghost">
+              Ver en GitHub Releases ↗
+            </a>
+          </div>
+
+          <ul class="changelog-list" id="changelogList">
+            <li><strong>Pantalla Inicio renovada:</strong> recomendaciones rápidas, chips de ambiente, tendencias, playlists de comunidad y videos nuevos.</li>
+            <li><strong>Importación de playlists de YouTube:</strong> pega un enlace o comparte desde YouTube/YouTube Music directo hacia Gurru Music.</li>
+            <li><strong>Cuentas opcionales con Firebase:</strong> accede con Google o correo electrónico para sincronizar playlists, favoritos e historial.</li>
+            <li><strong>Reproducción continua mejorada:</strong> mantiene el servicio activo y evita pérdida de cola entre canciones online con audífonos Bluetooth.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Preguntas frecuentes -->
+    <section class="section section-alt" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Dudas comunes</span>
+          <h2>Preguntas frecuentes</h2>
+        </div>
+
+        <div class="faq-list">
+          <div class="faq-item">
+            <button class="faq-question" type="button" aria-expanded="false">
+              <span>¿Gurru Music es totalmente gratis?</span>
+              <span class="faq-chevron">+</span>
+            </button>
+            <div class="faq-answer" hidden>
+              <p>Sí. Gurru Music es gratuita y no muestra anuncios ni bloquea la reproducción con la pantalla apagada.</p>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-question" type="button" aria-expanded="false">
+              <span>¿Es seguro instalar el archivo APK?</span>
+              <span class="faq-chevron">+</span>
+            </button>
+            <div class="faq-answer" hidden>
+              <p>Sí. Cada actualización se compila directamente desde el código fuente del repositorio en GitHub Actions y se firma con el mismo certificado oficial para actualizar sin perder tus listas.</p>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-question" type="button" aria-expanded="false">
+              <span>¿Necesito crear cuenta para usar la app?</span>
+              <span class="faq-chevron">+</span>
+            </button>
+            <div class="faq-answer" hidden>
+              <p>No. La cuenta con Google o correo es completamente opcional. Puedes tocar <strong>Omitir</strong> y usar todas las funciones offline y online normalmente, o exportar tus datos en JSON desde Ajustes.</p>
+            </div>
+          </div>
+
+          <div class="faq-item">
+            <button class="faq-question" type="button" aria-expanded="false">
+              <span>¿Cómo traigo mis playlists desde YouTube?</span>
+              <span class="faq-chevron">+</span>
+            </button>
+            <div class="faq-answer" hidden>
+              <p>Asegúrate de que tu playlist en YouTube o YouTube Music esté como <strong>Pública</strong> o <strong>No listada</strong>. Luego toca el botón de importar en Gurru Music y pega el enlace, o simplemente compártela desde YouTube hacia Gurru Music.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="/logo.png" alt="Gurru Music" width="32" height="32" />
+        <div>
+          <strong>Gurru Music</strong>
+          <p>Reproductor nativo para Android · Hecho con Kotlin &amp; Jetpack Compose</p>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <a href="/privacy.html">Privacidad</a>
+        <a href="https://github.com/jhhonathan1996201/gurru-music-native" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jhhonathan1996201/gurru-music-native/releases/latest/download/gurru-music-v1.0.54-release.apk" class="apk-download-link" rel="noopener">Descargar APK</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
