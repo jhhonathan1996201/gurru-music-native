@@ -1,5 +1,11 @@
 package com.gurru.music.ui
 
+import android.app.Activity
+import android.os.Build
+import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,16 +25,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -36,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,10 +67,31 @@ import com.gurru.music.ui.theme.LocalGurruTheme
 fun DownloadsScreen(
     viewModel: DownloadsViewModel,
     onOpenPlayer: () -> Unit,
+    onLibraryChanged: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
+    val context = LocalContext.current
     val downloads by viewModel.downloads.collectAsState()
+    val repairProgress by viewModel.repairProgress.collectAsState()
+
+    val writePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.retryPendingRepairs(onFinished = onLibraryChanged)
+        }
+    }
+
+    LaunchedEffect(repairProgress.pendingPermissionUris, repairProgress.running) {
+        val uris = repairProgress.pendingPermissionUris
+        if (!repairProgress.running && uris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val pendingIntent = MediaStore.createWriteRequest(context.contentResolver, uris)
+                writePermissionLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+            }
+        }
+    }
 
     val active = downloads.filter {
         it.status == DownloadStatus.DOWNLOADING ||
@@ -137,6 +169,93 @@ fun DownloadsScreen(
                     }
 
                     // ── Completadas ───────────────────────────────────────────
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GurruRowBackground)
+                                .border(1.dp, theme.accent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Componer metadatos y portadas",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Agrega álbum, artista y foto de portada HD a tus canciones descargadas.",
+                                        color = theme.soft,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (repairProgress.running) {
+                                val pct = if (repairProgress.total > 0) {
+                                    repairProgress.done.toFloat() / repairProgress.total.toFloat()
+                                } else 0f
+                                LinearProgressIndicator(
+                                    progress = { pct.coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = theme.accent,
+                                    trackColor = Color.White.copy(alpha = 0.15f)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Procesando ${repairProgress.done}/${repairProgress.total}: ${repairProgress.currentTitle}",
+                                    color = theme.accent,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.repairAllDownloads(
+                                                onlyMissing = false,
+                                                onFinished = onLibraryChanged
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = theme.accent,
+                                            contentColor = GurruBackground
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Componer todas", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                    }
+                                }
+                                repairProgress.summaryMessage?.let { msg ->
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = msg,
+                                        color = theme.soft,
+                                        fontSize = 11.5.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (completed.isNotEmpty()) {
                         item {
                             Text(
@@ -144,13 +263,16 @@ fun DownloadsScreen(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White.copy(alpha = 0.85f),
-                                modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
                             )
                         }
                         items(completed, key = { "done-${it.videoId}" }) { task ->
                             CompletedDownloadRow(
                                 task     = task,
                                 onPlay   = { viewModel.playDownloaded(task, onOpenPlayer) },
+                                onRepair = {
+                                    viewModel.repairSingleDownload(task, onFinished = onLibraryChanged)
+                                },
                                 onDelete = { viewModel.deleteDownload(task.videoId) }
                             )
                         }
@@ -265,6 +387,7 @@ private fun ActiveDownloadRow(
 private fun CompletedDownloadRow(
     task: DownloadTask,
     onPlay: () -> Unit,
+    onRepair: () -> Unit,
     onDelete: () -> Unit
 ) {
     val theme = LocalGurruTheme.current
@@ -315,6 +438,15 @@ private fun CompletedDownloadRow(
                 contentDescription = "Reproducir",
                 tint = theme.accent,
                 modifier = Modifier.size(26.dp)
+            )
+        }
+
+        IconButton(onClick = onRepair) {
+            Icon(
+                imageVector = Icons.Default.AutoFixHigh,
+                contentDescription = "Componer metadatos",
+                tint = theme.soft,
+                modifier = Modifier.size(20.dp)
             )
         }
 

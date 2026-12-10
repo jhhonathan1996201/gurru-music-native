@@ -160,6 +160,133 @@ object DownloadRepository {
         )
     }
 
+    // ── Reparar / Componer Metadatos de Descargas Existentes ─────────────────
+
+    fun repairDownloadedTracks(onlyMissing: Boolean = false, onFinished: () -> Unit = {}) {
+        if (!::appCtx.isInitialized) return
+        val completed = _downloads.value.filter { it.status == DownloadStatus.COMPLETED }
+        val seenKeys = HashSet<String>()
+        val candidates = mutableListOf<RepairCandidate>()
+
+        for (task in completed) {
+            val contentUri = task.localUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            val dedupKey = contentUri?.toString() ?: task.localPath ?: task.videoId
+            if (seenKeys.add(dedupKey)) {
+                candidates.add(
+                    RepairCandidate(
+                        key = "dl-${task.videoId}",
+                        title = task.title,
+                        artist = task.artist,
+                        album = task.album,
+                        videoId = task.videoId,
+                        thumbnailUrl = task.thumbnailUrl,
+                        contentUri = contentUri,
+                        filePath = task.localPath,
+                        mimeOrExt = task.localPath?.substringAfterLast('.', "m4a") ?: "m4a",
+                        hasCover = false
+                    )
+                )
+            }
+        }
+
+        // Incluir también archivos en Music/Gurru Music que existan de descargas anteriores
+        for (extra in AudioMetadataRepairer.discoverGurruFolderCandidates(appCtx)) {
+            val dedupKey = extra.contentUri?.toString() ?: extra.filePath ?: extra.key
+            if (seenKeys.add(dedupKey)) {
+                candidates.add(extra)
+            }
+        }
+
+        AudioMetadataRepairer.startRepairBatch(
+            context = appCtx,
+            candidates = candidates,
+            onlyMissing = onlyMissing,
+            onCandidateUpdated = { cand, updated ->
+                if (cand.key.startsWith("dl-")) {
+                    val vid = cand.key.removePrefix("dl-")
+                    updateCompletedTaskMetadata(
+                        videoId = vid,
+                        title = updated.title,
+                        artist = updated.artist,
+                        album = updated.album,
+                        thumbnailUrl = updated.thumbnailUrl
+                    )
+                }
+            },
+            onFinished = onFinished
+        )
+    }
+
+    fun repairSingleDownload(task: DownloadTask, onFinished: () -> Unit = {}) {
+        if (!::appCtx.isInitialized) return
+        val contentUri = task.localUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        val candidate = RepairCandidate(
+            key = "dl-${task.videoId}",
+            title = task.title,
+            artist = task.artist,
+            album = task.album,
+            videoId = task.videoId,
+            thumbnailUrl = task.thumbnailUrl,
+            contentUri = contentUri,
+            filePath = task.localPath,
+            mimeOrExt = task.localPath?.substringAfterLast('.', "m4a") ?: "m4a",
+            hasCover = false
+        )
+        AudioMetadataRepairer.startRepairBatch(
+            context = appCtx,
+            candidates = listOf(candidate),
+            onlyMissing = false,
+            onCandidateUpdated = { _, updated ->
+                updateCompletedTaskMetadata(
+                    videoId = task.videoId,
+                    title = updated.title,
+                    artist = updated.artist,
+                    album = updated.album,
+                    thumbnailUrl = updated.thumbnailUrl
+                )
+            },
+            onFinished = onFinished
+        )
+    }
+
+    fun retryPendingPermissionRepairs(onFinished: () -> Unit = {}) {
+        if (!::appCtx.isInitialized) return
+        AudioMetadataRepairer.retryPendingPermissions(
+            context = appCtx,
+            onCandidateUpdated = { cand, updated ->
+                if (cand.key.startsWith("dl-")) {
+                    val vid = cand.key.removePrefix("dl-")
+                    updateCompletedTaskMetadata(
+                        videoId = vid,
+                        title = updated.title,
+                        artist = updated.artist,
+                        album = updated.album,
+                        thumbnailUrl = updated.thumbnailUrl
+                    )
+                }
+            },
+            onFinished = onFinished
+        )
+    }
+
+    private fun updateCompletedTaskMetadata(
+        videoId: String,
+        title: String,
+        artist: String,
+        album: String,
+        thumbnailUrl: String?
+    ) {
+        updateTask(videoId) { t ->
+            t.copy(
+                title = title,
+                artist = artist,
+                album = album,
+                thumbnailUrl = thumbnailUrl ?: t.thumbnailUrl
+            )
+        }
+        scope.launch { saveDownloads(_downloads.value) }
+    }
+
     // ── Letra al terminar la descarga ────────────────────────────────────────
     // Cuando una descarga termina, baja su letra (solo si no existe ya en
     // caché) y guarda también el archivo .lrc junto a la canción sin duplicar.

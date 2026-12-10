@@ -1,9 +1,13 @@
 package com.gurru.music.ui
 
 import android.app.Activity
+import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -40,12 +45,17 @@ import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -72,11 +82,13 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.gurru.music.R
 import com.gurru.music.data.LibrarySortOrder
+import com.gurru.music.data.MetadataRepairProgress
 import com.gurru.music.data.Track
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.components.AddToLocalPlaylistDialog
 import com.gurru.music.ui.components.CreatePlaylistDialog
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 
@@ -101,6 +113,7 @@ private data class Group(val name: String, val tracks: List<Track>)
 @Composable
 fun LibraryScreen(
     viewModel: PlayerViewModel,
+    downloadsViewModel: DownloadsViewModel? = null,
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -113,14 +126,35 @@ fun LibraryScreen(
     val localFavoriteIds by viewModel.localFavoriteIds.collectAsState()
     val localPlaylists by viewModel.localPlaylists.collectAsState()
     val sortOrder by viewModel.sortOrder.collectAsState()
+    val repairProgress by downloadsViewModel?.repairProgress?.collectAsState()
+        ?: remember { mutableStateOf(MetadataRepairProgress()) }
     var tab by remember { mutableStateOf(LibTab.TRACKS) }
     var drill by remember { mutableStateOf<DrillGroup?>(null) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
+    var showRepairDialog by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> viewModel.onPermissionResult(granted) }
+
+    val writePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            downloadsViewModel?.retryPendingRepairs(onFinished = { viewModel.scanLibrary() })
+        }
+    }
+
+    LaunchedEffect(repairProgress.pendingPermissionUris, repairProgress.running, showRepairDialog) {
+        val uris = repairProgress.pendingPermissionUris
+        if (showRepairDialog && !repairProgress.running && uris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val pendingIntent = MediaStore.createWriteRequest(context.contentResolver, uris)
+                writePermissionLauncher.launch(IntentSenderRequest.Builder(pendingIntent.intentSender).build())
+            }
+        }
+    }
 
     LaunchedEffect(Unit) { viewModel.checkPermission() }
 
@@ -161,6 +195,108 @@ fun LibraryScreen(
             title = "Nueva playlist local",
             onDismiss = { showCreatePlaylist = false },
             onCreate = { name -> viewModel.createLocalPlaylist(name) }
+        )
+    }
+
+    if (showRepairDialog && downloadsViewModel != null) {
+        AlertDialog(
+            onDismissRequest = { if (!repairProgress.running) showRepairDialog = false },
+            containerColor = GurruDialogBackground,
+            tonalElevation = 0.dp,
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = {
+                Text(
+                    text = "Componer metadatos y portadas",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "Busca automáticamente título, artista, álbum y portada HD para tus canciones descargadas o locales (.m4a y .mp3).",
+                        color = theme.soft.copy(alpha = 0.9f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    if (repairProgress.running) {
+                        val pct = if (repairProgress.total > 0) {
+                            repairProgress.done.toFloat() / repairProgress.total.toFloat()
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { pct.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = theme.accent,
+                            trackColor = Color.White.copy(alpha = 0.16f)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Procesando ${repairProgress.done}/${repairProgress.total}: ${repairProgress.currentTitle}",
+                            color = theme.accent,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        repairProgress.summaryMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = theme.accent,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                downloadsViewModel.repairLocalTracks(
+                                    tracks = tracks,
+                                    onlyMissing = true,
+                                    onFinished = { viewModel.scanLibrary() }
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = theme.accent,
+                                contentColor = GurruBackground
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Completar solo las incompletas", fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                downloadsViewModel.repairLocalTracks(
+                                    tracks = tracks,
+                                    onlyMissing = false,
+                                    onFinished = { viewModel.scanLibrary() }
+                                )
+                            },
+                            border = BorderStroke(1.dp, theme.accent.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Reescribir todas (${tracks.size})", color = theme.accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        downloadsViewModel.clearRepairSummary()
+                        showRepairDialog = false
+                    },
+                    enabled = !repairProgress.running
+                ) {
+                    Text("Cerrar", color = theme.soft)
+                }
+            }
         )
     }
 
@@ -350,12 +486,97 @@ fun LibraryScreen(
                 )
             }
             tab == LibTab.TRACKS -> {
-                TrackList(
-                    tracks = filtered,
-                    viewModel = viewModel,
-                    onOpenPlayer = onOpenPlayer,
-                    onAddToPlaylist = { playlistTargetTrack = it }
-                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (filtered.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(theme.accent)
+                                    .clickable {
+                                        viewModel.playQueue(filtered, 0)
+                                        onOpenPlayer()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = GurruBackground,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Reproducir todo",
+                                    color = GurruBackground,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(GurruRowBackground)
+                                    .border(1.dp, theme.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        viewModel.playQueue(filtered.shuffled(), 0)
+                                        onOpenPlayer()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "Aleatorio",
+                                    tint = theme.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Aleatorio",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (downloadsViewModel != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(GurruRowBackground)
+                                        .border(1.dp, theme.softBlue.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                                        .clickable { showRepairDialog = true }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoFixHigh,
+                                        contentDescription = "Componer metadatos",
+                                        tint = theme.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    TrackList(
+                        tracks = filtered,
+                        viewModel = viewModel,
+                        onOpenPlayer = onOpenPlayer,
+                        onAddToPlaylist = { playlistTargetTrack = it }
+                    )
+                }
             }
             tab == LibTab.PLAYLISTS -> {
                 val byId = remember(filtered) { filtered.associateBy { it.id } }

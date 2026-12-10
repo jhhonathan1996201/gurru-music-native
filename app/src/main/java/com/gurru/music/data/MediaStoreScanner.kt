@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
@@ -106,12 +107,17 @@ class MediaStoreScanner(private val context: Context) {
                 val dateAdded = if (iDateAdded >= 0) it.getLong(iDateAdded) else 0L
                 val dateModified = if (iDateModified >= 0) it.getLong(iDateModified) else 0L
                 val addedSec = maxOf(dateAdded, dateModified)
-                val artUri = if (albumId > 0) {
-                    ContentUris.withAppendedId(
-                        android.net.Uri.parse("content://media/external/audio/albumart"),
-                        albumId
-                    ).toString()
-                } else null
+                val repairedCover = AudioMetadataRepairer.repairedCoverFile(context, "local-$id")
+                val artUri = when {
+                    repairedCover.exists() && repairedCover.length() > 0L ->
+                        "${Uri.fromFile(repairedCover)}?v=${repairedCover.lastModified()}"
+                    albumId > 0 ->
+                        ContentUris.withAppendedId(
+                            Uri.parse("content://media/external/audio/albumart"),
+                            albumId
+                        ).toString()
+                    else -> null
+                }
                 songs.add(
                     Track(
                         id = "local-$id",

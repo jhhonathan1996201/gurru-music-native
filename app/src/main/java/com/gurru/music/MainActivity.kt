@@ -209,7 +209,8 @@ fun GurruApp(
                     }
                     composable("library") {
                         LibraryScreen(
-                            viewModel    = playerViewModel,
+                            viewModel = playerViewModel,
+                            downloadsViewModel = downloadsViewModel,
                             onOpenPlayer = { navController.navigate("player") }
                         )
                     }
@@ -279,8 +280,9 @@ fun GurruApp(
                     // ── Pestaña Descargas ────────────────────────────────────
                     composable("downloads") {
                         DownloadsScreen(
-                            viewModel    = downloadsViewModel,
-                            onOpenPlayer = { navController.navigate("player") }
+                            viewModel = downloadsViewModel,
+                            onOpenPlayer = { navController.navigate("player") },
+                            onLibraryChanged = { playerViewModel.scanLibrary() }
                         )
                     }
                     composable(
