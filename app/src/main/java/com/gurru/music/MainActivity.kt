@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,9 +44,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gurru.music.data.AppUpdateRepository
 import com.gurru.music.data.BackupSummary
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.player.PlayerViewModel
+import com.gurru.music.ui.AppUpdateDialog
+import com.gurru.music.ui.AppUpdateViewModel
 import com.gurru.music.ui.ArtistScreen
 import com.gurru.music.ui.ArtistViewModel
 import com.gurru.music.ui.AuthScreen
@@ -125,8 +130,10 @@ fun GurruApp(
     val downloadsViewModel: DownloadsViewModel = viewModel() // Descargas
     val artistViewModel: ArtistViewModel = viewModel()       // Fase 4
     val authViewModel: AuthViewModel = viewModel()           // Cuentas Firebase opcionales
+    val appUpdateViewModel: AppUpdateViewModel = viewModel() // Actualizaciones dentro de la app
 
     val currentTheme by settingsViewModel.theme.collectAsState()
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val route = backStackEntry?.destination?.route
@@ -137,6 +144,17 @@ fun GurruApp(
     val currentUser by authViewModel.currentUser.collectAsState()
     val syncBusy by authViewModel.syncBusy.collectAsState()
     val pendingCloudRestore by authViewModel.pendingCloudRestore.collectAsState()
+    val updateState by appUpdateViewModel.uiState.collectAsState()
+
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        appUpdateViewModel.onInstallPermissionReturned()
+    }
+
+    LaunchedEffect(Unit) {
+        appUpdateViewModel.checkAutomaticallyIfNeeded()
+    }
 
     var handledInitialAuthPrompt by remember { mutableStateOf(false) }
     LaunchedEffect(onboardingDismissed, currentUser) {
@@ -241,6 +259,7 @@ fun GurruApp(
                             playerViewModel = playerViewModel,
                             youtubeViewModel = youtubeViewModel,
                             authViewModel = authViewModel,
+                            appUpdateViewModel = appUpdateViewModel,
                             onOpenAuth = {
                                 navController.navigate("auth") {
                                     launchSingleTop = true
@@ -341,6 +360,22 @@ fun GurruApp(
                             youtubeViewModel.reloadFromRepository()
                         }
                     }
+                )
+            }
+
+            if (updateState.showDialog && updateState.availableUpdate != null) {
+                AppUpdateDialog(
+                    state = updateState,
+                    onStartDownload = { appUpdateViewModel.startDownloadAndInstall() },
+                    onCancelDownload = { appUpdateViewModel.cancelDownload() },
+                    onRequestInstallPermission = {
+                        installPermissionLauncher.launch(
+                            AppUpdateRepository.buildUnknownSourcesSettingsIntent(context)
+                        )
+                    },
+                    onInstallNow = { appUpdateViewModel.installDownloadedApk() },
+                    onOpenInBrowser = { appUpdateViewModel.openReleasePageInBrowser() },
+                    onDismiss = { appUpdateViewModel.dismissDialog(rememberSkip = true) }
                 )
             }
         }

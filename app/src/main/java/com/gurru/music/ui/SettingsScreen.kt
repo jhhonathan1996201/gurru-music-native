@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -97,6 +98,7 @@ fun SettingsScreen(
     playerViewModel: PlayerViewModel,
     youtubeViewModel: YoutubeViewModel? = null,
     authViewModel: AuthViewModel? = null,
+    appUpdateViewModel: AppUpdateViewModel? = null,
     onOpenAuth: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -106,6 +108,7 @@ fun SettingsScreen(
     val lastCloudSyncMs = authViewModel?.lastCloudSyncMs?.collectAsState()?.value ?: 0L
     val syncBusy = authViewModel?.syncBusy?.collectAsState()?.value ?: false
     val syncStatusMessage = authViewModel?.syncStatusMessage?.collectAsState()?.value
+    val updateState = appUpdateViewModel?.uiState?.collectAsState()?.value
     val feedbackEntries by viewModel.feedbackEntries.collectAsState()
     val feedbackSending by viewModel.feedbackSending.collectAsState()
     val feedbackStatusMessage by viewModel.feedbackStatusMessage.collectAsState()
@@ -789,6 +792,136 @@ fun SettingsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+        if (appUpdateViewModel != null && updateState != null) {
+            item {
+                val installedVersion = BuildConfig.VERSION_NAME.removePrefix("v").removePrefix("V")
+                val availableUpdate = updateState.availableUpdate
+                Text(
+                    text = "Actualizaciones",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = theme.soft,
+                    modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GurruRowBackground)
+                        .border(
+                            width = 1.dp,
+                            color = if (availableUpdate != null) {
+                                theme.accent.copy(alpha = 0.4f)
+                            } else {
+                                theme.soft.copy(alpha = 0.2f)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .padding(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Versión actual: v$installedVersion",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Solo se descargan versiones oficiales aprobadas.",
+                                fontSize = 12.sp,
+                                color = theme.soft.copy(alpha = 0.8f)
+                            )
+                        }
+                        if (availableUpdate != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Disponible: ${availableUpdate.tagName}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GurruBackground,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(theme.accent)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(theme.accent.copy(alpha = 0.18f))
+                            .clickable(enabled = !updateState.isChecking) {
+                                if (availableUpdate != null) {
+                                    appUpdateViewModel.openAvailableUpdateDialog()
+                                } else {
+                                    appUpdateViewModel.checkManually()
+                                }
+                            }
+                            .padding(vertical = 11.dp, horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (updateState.isChecking) {
+                            CircularProgressIndicator(
+                                color = theme.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = theme.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                updateState.isChecking -> "Buscando actualizaciones…"
+                                availableUpdate != null -> "Ver actualización ${availableUpdate.tagName}"
+                                else -> "Buscar actualizaciones"
+                            },
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = theme.accent
+                        )
+                    }
+                    if (availableUpdate != null && !updateState.isChecking) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { appUpdateViewModel.checkManually() }
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "Volver a comprobar",
+                                fontSize = 12.5.sp,
+                                color = theme.soft
+                            )
+                        }
+                    }
+                    if (!updateState.statusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = updateState.statusMessage,
+                            fontSize = 12.5.sp,
+                            color = theme.soft
+                        )
                     }
                 }
             }

@@ -20,6 +20,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Android 13+ (API 33+): permiso en tiempo de ejecución para mostrar la notificación multimedia. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Actualizaciones dentro de la app: permite lanzar el instalador de Android para el APK descargado. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".GurruApplication"
@@ -56,6 +58,16 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- Proveedor seguro para compartir el APK de actualización descargado al instalador de Android. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

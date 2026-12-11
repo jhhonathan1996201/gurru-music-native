@@ -6,10 +6,23 @@ on:
     paths-ignore:
       - 'website/**'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publicar como actualización oficial (visible en la app y la web)'
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: 'Notas de la versión (qué trae nuevo)'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK 21
@@ -38,9 +51,26 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Prepare versioned APK
+        env:
+          APK_NAME: gurru-music-v1.0.${{ github.run_number }}-release.apk
+        run: cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: gurru-music-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: gurru-music-v1.0.${{ github.run_number }}-release.apk
           retention-days: 7
+      - name: Publish official GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: v1.0.${{ github.run_number }}
+          APK_NAME: gurru-music-v1.0.${{ github.run_number }}-release.apk
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if [ -n "$RELEASE_NOTES" ]; then
+            gh release create "$TAG_NAME" "$APK_NAME" --title "Gurru Music $TAG_NAME" --notes "$RELEASE_NOTES" --latest
+          else
+            gh release create "$TAG_NAME" "$APK_NAME" --title "Gurru Music $TAG_NAME" --generate-notes --latest
+          fi
