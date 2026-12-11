@@ -1,11 +1,9 @@
 package com.gurru.music.ui
 
 import android.content.Intent
-import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,19 +78,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.core.graphics.drawable.toBitmap
-import coil.ImageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
 import com.gurru.music.data.DownloadStatus
 import com.gurru.music.data.LyricsData
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeSearchResult
 import com.gurru.music.ui.components.AddToLocalPlaylistDialog
 import com.gurru.music.ui.components.AddToYoutubePlaylistDialog
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,7 +94,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -120,6 +112,7 @@ import com.gurru.music.data.Track
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.player.RepeatMode
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruPillBottom
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 import com.gurru.music.ui.theme.gurruPillBrush
@@ -970,97 +963,7 @@ private fun QueueMiniPlayerHeader(
     }
 }
 
-// ── Vista inmersiva de Letras (fondo dinámico desde carátula, estilo Apple Music) ─
-
-@Composable
-private fun rememberCoverAmbientColor(artUri: String?, fallbackAccent: Color): Color {
-    val context = LocalContext.current
-    val defaultBg = remember(fallbackAccent) {
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(fallbackAccent.toArgb(), hsv)
-        hsv[1] = hsv[1].coerceIn(0.45f, 0.72f)
-        hsv[2] = 0.42f
-        Color(android.graphics.Color.HSVToColor(hsv))
-    }
-    var targetColor by remember(artUri, fallbackAccent) { mutableStateOf(defaultBg) }
-
-    LaunchedEffect(artUri) {
-        if (artUri.isNullOrBlank()) {
-            targetColor = defaultBg
-            return@LaunchedEffect
-        }
-        val sampled = withContext(Dispatchers.IO) {
-            try {
-                val loader = ImageLoader(context)
-                val req = ImageRequest.Builder(context)
-                    .data(artUri)
-                    .allowHardware(false)
-                    .size(96)
-                    .build()
-                val res = loader.execute(req)
-                val bmp = (res as? SuccessResult)?.drawable?.toBitmap()
-                if (bmp != null) extractAmbientColorFromBitmap(bmp, defaultBg) else defaultBg
-            } catch (_: Exception) {
-                defaultBg
-            }
-        }
-        targetColor = sampled
-    }
-
-    val animated by animateColorAsState(
-        targetValue = targetColor,
-        animationSpec = tween(durationMillis = 550),
-        label = "lyrics_ambient_color"
-    )
-    return animated
-}
-
-private fun extractAmbientColorFromBitmap(bitmap: Bitmap, fallback: Color): Color {
-    val w = bitmap.width
-    val h = bitmap.height
-    if (w <= 0 || h <= 0) return fallback
-    var rSum = 0.0
-    var gSum = 0.0
-    var bSum = 0.0
-    var weightSum = 0.0
-    val hsv = FloatArray(3)
-    val stepX = (w / 24).coerceAtLeast(1)
-    val stepY = (h / 24).coerceAtLeast(1)
-
-    var y = 0
-    while (y < h) {
-        var x = 0
-        while (x < w) {
-            val pixel = bitmap.getPixel(x, y)
-            val alpha = android.graphics.Color.alpha(pixel)
-            if (alpha > 180) {
-                android.graphics.Color.colorToHSV(pixel, hsv)
-                val sat = hsv[1]
-                val value = hsv[2]
-                // Evitar negros profundos o blancos quemados para lograr un tono cálido y rico
-                if (value in 0.14f..0.92f) {
-                    val weight = 0.35 + sat * 2.2
-                    rSum += android.graphics.Color.red(pixel) * weight
-                    gSum += android.graphics.Color.green(pixel) * weight
-                    bSum += android.graphics.Color.blue(pixel) * weight
-                    weightSum += weight
-                }
-            }
-            x += stepX
-        }
-        y += stepY
-    }
-    if (weightSum <= 0.0) return fallback
-    val avgColor = android.graphics.Color.rgb(
-        (rSum / weightSum).toInt().coerceIn(0, 255),
-        (gSum / weightSum).toInt().coerceIn(0, 255),
-        (bSum / weightSum).toInt().coerceIn(0, 255)
-    )
-    android.graphics.Color.colorToHSV(avgColor, hsv)
-    hsv[1] = hsv[1].coerceIn(0.42f, 0.78f)
-    hsv[2] = hsv[2].coerceIn(0.38f, 0.56f)
-    return Color(android.graphics.Color.HSVToColor(hsv))
-}
+// ── Vista inmersiva de Letras (paleta fiel a Gurru Music y tema neón activo) ───
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1083,23 +986,9 @@ private fun ImmersiveLyricsScreen(
 ) {
     val theme = LocalGurruTheme.current
     val context = LocalContext.current
-    val ambientColor = rememberCoverAmbientColor(track?.artUri, theme.accent)
-    val topBg = remember(ambientColor) {
-        Color(
-            red = (ambientColor.red * 0.92f).coerceIn(0f, 1f),
-            green = (ambientColor.green * 0.92f).coerceIn(0f, 1f),
-            blue = (ambientColor.blue * 0.92f).coerceIn(0f, 1f),
-            alpha = 1f
-        )
-    }
-    val bottomBg = remember(ambientColor) {
-        Color(
-            red = (ambientColor.red * 0.34f).coerceIn(0f, 1f),
-            green = (ambientColor.green * 0.34f).coerceIn(0f, 1f),
-            blue = (ambientColor.blue * 0.34f).coerceIn(0f, 1f),
-            alpha = 1f
-        )
-    }
+    val topBg = remember(theme) { lerp(GurruBackground, theme.accent2, 0.24f) }
+    val midBg = remember(theme) { lerp(GurruBackground, theme.accent2, 0.10f) }
+    val bottomBg = GurruPillBottom
 
     var showTimerControls by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableStateOf<Float?>(null) }
@@ -1120,7 +1009,7 @@ private fun ImmersiveLyricsScreen(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0.0f to topBg,
-                        0.45f to ambientColor,
+                        0.42f to midBg,
                         1.0f to bottomBg
                     )
                 )
@@ -1139,7 +1028,7 @@ private fun ImmersiveLyricsScreen(
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowDown,
                         contentDescription = "Cerrar letras",
-                        tint = Color.White,
+                        tint = theme.soft,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -1152,7 +1041,8 @@ private fun ImmersiveLyricsScreen(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.2f))
+                        .background(GurruRowBackground)
+                        .border(1.dp, theme.softBlue.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                 )
                 Column(
                     modifier = Modifier
@@ -1169,7 +1059,7 @@ private fun ImmersiveLyricsScreen(
                     )
                     Text(
                         text = track?.artist ?: "",
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = theme.soft,
                         fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1199,7 +1089,7 @@ private fun ImmersiveLyricsScreen(
                         Icon(
                             imageVector = Icons.Default.Share,
                             contentDescription = "Compartir letra",
-                            tint = Color.White.copy(alpha = 0.9f),
+                            tint = theme.soft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1212,7 +1102,7 @@ private fun ImmersiveLyricsScreen(
                         Icon(
                             imageVector = Icons.Default.Timer,
                             contentDescription = "Ajustar sincronización",
-                            tint = if (showTimerControls || offsetMs != 0L) Color.White else Color.White.copy(alpha = 0.78f),
+                            tint = if (showTimerControls || offsetMs != 0L) theme.accent else theme.soft,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -1221,7 +1111,7 @@ private fun ImmersiveLyricsScreen(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Recargar letra",
-                        tint = Color.White.copy(alpha = 0.85f),
+                        tint = theme.soft,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -1239,11 +1129,12 @@ private fun ImmersiveLyricsScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.28f))
+                            .background(GurruRowBackground)
+                            .border(1.dp, theme.softBlue.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
                             .clickable { onAdjustOffset(-500L) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Text("-0.5s", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("-0.5s", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = theme.accent)
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     val sec = offsetMs / 1000.0
@@ -1254,7 +1145,7 @@ private fun ImmersiveLyricsScreen(
                         text = label,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.9f),
+                        color = theme.soft,
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onResetOffset() }
@@ -1264,11 +1155,12 @@ private fun ImmersiveLyricsScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.28f))
+                            .background(GurruRowBackground)
+                            .border(1.dp, theme.softBlue.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
                             .clickable { onAdjustOffset(500L) }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Text("+0.5s", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("+0.5s", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = theme.accent)
                     }
                 }
             }
@@ -1284,12 +1176,12 @@ private fun ImmersiveLyricsScreen(
                     loading -> {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = theme.accent,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(38.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            Text("Buscando letra…", color = Color.White.copy(alpha = 0.9f), fontSize = 15.sp)
+                            Text("Buscando letra…", color = theme.soft, fontSize = 15.sp)
                         }
                     }
                     lyrics == null || lyrics.lines.isEmpty() -> {
@@ -1299,7 +1191,7 @@ private fun ImmersiveLyricsScreen(
                         ) {
                             Text(
                                 text = "No se encontró la letra de esta canción",
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = theme.soft,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
@@ -1308,7 +1200,7 @@ private fun ImmersiveLyricsScreen(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color.White)
+                                    .background(theme.accent)
                                     .clickable { onRetry() }
                                     .padding(horizontal = 18.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1316,13 +1208,13 @@ private fun ImmersiveLyricsScreen(
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
                                     contentDescription = null,
-                                    tint = Color.Black,
+                                    tint = GurruBackground,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Reintentar",
-                                    color = Color.Black,
+                                    color = GurruBackground,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
@@ -1367,15 +1259,15 @@ private fun ImmersiveLyricsScreen(
                                         color = when {
                                             isActive -> Color.White
                                             !lyrics.isSynced -> Color.White.copy(alpha = 0.88f)
-                                            isPast -> Color.White.copy(alpha = 0.40f)
-                                            else -> Color.White.copy(alpha = 0.54f)
+                                            isPast -> theme.soft.copy(alpha = 0.36f)
+                                            else -> theme.soft.copy(alpha = 0.56f)
                                         },
                                         style = if (isActive) {
                                             TextStyle(
                                                 shadow = Shadow(
-                                                    color = Color.White.copy(alpha = 0.6f),
+                                                    color = theme.accent.copy(alpha = 0.72f),
                                                     offset = Offset.Zero,
-                                                    blurRadius = 20f
+                                                    blurRadius = 22f
                                                 )
                                             )
                                         } else {
@@ -1390,7 +1282,7 @@ private fun ImmersiveLyricsScreen(
                                     text = "Fuente: ${lyrics.source}",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.55f),
+                                    color = theme.soft.copy(alpha = 0.55f),
                                     modifier = Modifier.padding(top = 18.dp)
                                 )
                             }
@@ -1438,15 +1330,15 @@ private fun ImmersiveLyricsScreen(
                     },
                     enabled = track != null,
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                        thumbColor = theme.accent,
+                        activeTrackColor = theme.accent,
+                        inactiveTrackColor = theme.soft.copy(alpha = 0.22f)
                     ),
                     thumb = {
                         Box(
                             modifier = Modifier
                                 .size(14.dp)
-                                .background(Color.White, CircleShape)
+                                .background(theme.accent, CircleShape)
                         )
                     },
                     track = {
@@ -1456,13 +1348,13 @@ private fun ImmersiveLyricsScreen(
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White.copy(alpha = 0.25f))
+                                .background(theme.soft.copy(alpha = 0.22f))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(fraction)
                                     .fillMaxHeight()
-                                    .background(Color.White)
+                                    .background(theme.accent)
                             )
                         }
                     },
@@ -1475,12 +1367,12 @@ private fun ImmersiveLyricsScreen(
                     Text(
                         text = formatDuration(positionMs),
                         fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.68f)
+                        color = theme.soft.copy(alpha = 0.8f)
                     )
                     Text(
                         text = formatDuration(durationMs),
                         fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.68f)
+                        color = theme.soft.copy(alpha = 0.8f)
                     )
                 }
                 Row(
@@ -1503,12 +1395,12 @@ private fun ImmersiveLyricsScreen(
                         onClick = onTogglePlay,
                         modifier = Modifier
                             .size(52.dp)
-                            .background(Color.White, CircleShape)
+                            .background(theme.accent, CircleShape)
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = if (isPlaying) "Pausar" else "Reproducir",
-                            tint = bottomBg,
+                            tint = GurruBackground,
                             modifier = Modifier.size(30.dp)
                         )
                     }
