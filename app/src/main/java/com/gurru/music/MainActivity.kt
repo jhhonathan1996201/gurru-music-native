@@ -73,6 +73,7 @@ import com.gurru.music.ui.components.MiniPlayer
 import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
+import com.gurru.music.ui.theme.gurruScreenBrush
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -209,7 +210,7 @@ fun GurruApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(GurruBackground)
+                .background(gurruScreenBrush())
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 NavHost(

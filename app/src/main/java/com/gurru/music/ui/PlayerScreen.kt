@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -101,6 +103,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -119,12 +122,13 @@ import com.gurru.music.data.Track
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.player.RepeatMode
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruDesignStyle
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.GurruDialogFieldBackground
-import com.gurru.music.ui.theme.GurruPillBottom
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 import com.gurru.music.ui.theme.gurruPillBrush
+import com.gurru.music.ui.theme.gurruScreenBrush
 import kotlin.math.roundToInt
 
 /* Reproductor: portada grande, título, artista, álbum, barra de
@@ -250,7 +254,7 @@ fun PlayerScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(GurruBackground)
+            .background(gurruScreenBrush())
     ) {
     Column(
         modifier = Modifier
@@ -292,6 +296,21 @@ fun PlayerScreen(
                 .padding(horizontal = 8.dp)
                 .aspectRatio(1f)
 
+            val style = theme.designStyle
+            val vinylRotation = remember { Animatable(0f) }
+            LaunchedEffect(isPlaying, style) {
+                if (isPlaying && style == GurruDesignStyle.VINYL_STUDIO) {
+                    while (true) {
+                        val nextTarget = (vinylRotation.value % 360f) + 360f
+                        vinylRotation.snapTo(vinylRotation.value % 360f)
+                        vinylRotation.animateTo(
+                            targetValue = nextTarget,
+                            animationSpec = tween(durationMillis = 14_000, easing = LinearEasing)
+                        )
+                    }
+                }
+            }
+
             AnimatedContent(
                 targetState = track?.id,
                 transitionSpec = {
@@ -317,18 +336,114 @@ fun PlayerScreen(
                         )
                     }
             ) { _ ->
-                AsyncImage(
-                    model = track?.artUri ?: R.drawable.logo,
-                    contentDescription = "Portada",
-                    contentScale = ContentScale.Crop,
-                    placeholder = painterResource(R.drawable.logo),
-                    error = painterResource(R.drawable.logo),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(GurruRowBackground)
-                        .shadow(12.dp, RoundedCornerShape(12.dp))
-                )
+                when (style) {
+                    GurruDesignStyle.VINYL_STUDIO -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .shadow(14.dp, CircleShape)
+                                .clip(CircleShape)
+                                .background(Color(0xFF141110))
+                                .border(2.5.dp, theme.accent.copy(alpha = 0.85f), CircleShape)
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = track?.artUri ?: R.drawable.logo,
+                                contentDescription = "Portada",
+                                contentScale = ContentScale.Crop,
+                                placeholder = painterResource(R.drawable.logo),
+                                error = painterResource(R.drawable.logo),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { rotationZ = vinylRotation.value }
+                                    .clip(CircleShape)
+                                    .background(GurruRowBackground)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF141110))
+                                    .border(2.dp, theme.accent, CircleShape)
+                            )
+                        }
+                    }
+                    GurruDesignStyle.CYBER_GRID -> {
+                        val artShape = RoundedCornerShape(10.dp)
+                        AsyncImage(
+                            model = track?.artUri ?: R.drawable.logo,
+                            contentDescription = "Portada",
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(R.drawable.logo),
+                            error = painterResource(R.drawable.logo),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .shadow(12.dp, artShape)
+                                .clip(artShape)
+                                .background(GurruRowBackground)
+                                .border(
+                                    width = 2.dp,
+                                    brush = Brush.linearGradient(listOf(theme.accent, theme.accent2)),
+                                    shape = artShape
+                                )
+                        )
+                    }
+                    GurruDesignStyle.GLASS_AURORA -> {
+                        val artShape = RoundedCornerShape(24.dp)
+                        AsyncImage(
+                            model = track?.artUri ?: R.drawable.logo,
+                            contentDescription = "Portada",
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(R.drawable.logo),
+                            error = painterResource(R.drawable.logo),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .shadow(12.dp, artShape)
+                                .clip(artShape)
+                                .background(GurruRowBackground)
+                                .border(
+                                    width = 1.5.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(
+                                            theme.accent.copy(alpha = 0.65f),
+                                            theme.accent2.copy(alpha = 0.65f)
+                                        )
+                                    ),
+                                    shape = artShape
+                                )
+                        )
+                    }
+                    GurruDesignStyle.AMOLED_MINIMAL -> {
+                        val artShape = RoundedCornerShape(14.dp)
+                        AsyncImage(
+                            model = track?.artUri ?: R.drawable.logo,
+                            contentDescription = "Portada",
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(R.drawable.logo),
+                            error = painterResource(R.drawable.logo),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(artShape)
+                                .background(GurruRowBackground)
+                                .border(1.dp, theme.softBlue.copy(alpha = 0.25f), artShape)
+                        )
+                    }
+                    GurruDesignStyle.NEON_PILL -> {
+                        AsyncImage(
+                            model = track?.artUri ?: R.drawable.logo,
+                            contentDescription = "Portada",
+                            contentScale = ContentScale.Crop,
+                            placeholder = painterResource(R.drawable.logo),
+                            error = painterResource(R.drawable.logo),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(GurruRowBackground)
+                                .shadow(12.dp, RoundedCornerShape(12.dp))
+                        )
+                    }
+                }
             }
         }
 
@@ -762,11 +877,28 @@ fun PlayerScreen(
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
+            val playShape = if (theme.designStyle == GurruDesignStyle.CYBER_GRID) {
+                RoundedCornerShape(18.dp)
+            } else {
+                CircleShape
+            }
+            val playModifier = when (theme.designStyle) {
+                GurruDesignStyle.CYBER_GRID, GurruDesignStyle.GLASS_AURORA -> Modifier
+                    .size(72.dp)
+                    .clip(playShape)
+                    .background(Brush.linearGradient(listOf(theme.accent, theme.accent2)), playShape)
+                GurruDesignStyle.VINYL_STUDIO -> Modifier
+                    .size(72.dp)
+                    .clip(playShape)
+                    .background(theme.accent, playShape)
+                    .border(2.dp, theme.softBlue.copy(alpha = 0.5f), playShape)
+                else -> Modifier
+                    .size(72.dp)
+                    .background(theme.accent, playShape)
+            }
             IconButton(
                 onClick = { viewModel.togglePlay() },
-                modifier = Modifier
-                    .size(72.dp)
-                    .background(theme.accent, CircleShape)
+                modifier = playModifier
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -1061,9 +1193,9 @@ private fun ImmersiveLyricsScreen(
 ) {
     val theme = LocalGurruTheme.current
     val context = LocalContext.current
-    val topBg = remember(theme) { lerp(GurruBackground, theme.accent2, 0.24f) }
-    val midBg = remember(theme) { lerp(GurruBackground, theme.accent2, 0.10f) }
-    val bottomBg = GurruPillBottom
+    val topBg = remember(theme) { lerp(theme.background, theme.accent2, 0.24f) }
+    val midBg = remember(theme) { lerp(theme.background, theme.accent2, 0.10f) }
+    val bottomBg = theme.pillBottom
 
     var showTimerControls by remember { mutableStateOf(false) }
     var sliderValue by remember { mutableStateOf<Float?>(null) }

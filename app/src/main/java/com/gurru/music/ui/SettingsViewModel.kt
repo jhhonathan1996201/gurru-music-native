@@ -17,6 +17,7 @@ import com.gurru.music.data.HiResAudioPreferences
 import com.gurru.music.data.ThemeRepository
 import com.gurru.music.player.PlayerManager
 import com.gurru.music.ui.theme.GurruTheme
+import com.gurru.music.ui.theme.GurruThemeCategory
 import com.gurru.music.ui.theme.GurruThemes
 import com.gurru.music.ui.theme.themeByName
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val themes: List<GurruTheme> = GurruThemes
+    val signatureThemes: List<GurruTheme> =
+        GurruThemes.filter { it.category == GurruThemeCategory.SIGNATURE_STYLES }
+    val classicThemes: List<GurruTheme> =
+        GurruThemes.filter { it.category == GurruThemeCategory.CLASSIC_NEON }
 
     val hiResFloatPcm: StateFlow<Boolean> = HiResAudioPreferences.floatPcmEnabled
     private val _hiResRestartNotice = MutableStateFlow(false)
