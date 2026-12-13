@@ -127,4 +127,9 @@ class AppUpdateRepositoryTest {
 
         assertNull(AppUpdateRepository.parseLatestReleaseJson("{not valid json"))
     }
+
+    @Test
+    fun `auto check interval allows quick foreground rechecks on startup`() {
+        assertEquals(2L * 60L * 1000L, AppUpdateRepository.AUTO_CHECK_INTERVAL_MS)
+    }
 }

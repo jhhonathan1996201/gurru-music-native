@@ -39,42 +39,58 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<AppUpdateUiState> = _uiState.asStateFlow()
 
     private var downloadJob: Job? = null
+    private var hasCheckedThisLaunch = false
+    private var lastBackgroundCheckMs = 0L
+    private var isBackgroundChecking = false
+    private var dismissedTagInSession: String? = null
 
-    fun checkAutomaticallyIfNeeded() {
+    fun checkAutomaticallyIfNeeded(forceOnLaunch: Boolean = false) {
+        val state = _uiState.value
+        if (isBackgroundChecking || state.isChecking || state.isDownloading || state.showDialog) {
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val isInitialCheck = forceOnLaunch || !hasCheckedThisLaunch
+        if (!isInitialCheck && nowMs - lastBackgroundCheckMs < AppUpdateRepository.AUTO_CHECK_INTERVAL_MS) {
+            return
+        }
+        hasCheckedThisLaunch = true
+        isBackgroundChecking = true
         val ctx = getApplication<Application>().applicationContext
-        if (!AppUpdateRepository.shouldAutoCheck(ctx)) return
-        if (_uiState.value.isChecking) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isChecking = true) }
             try {
                 when (val result = AppUpdateRepository.checkForUpdate(BuildConfig.VERSION_NAME)) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        AppUpdateRepository.markCheckedNow(ctx)
+                        val completedAt = System.currentTimeMillis()
+                        lastBackgroundCheckMs = completedAt
+                        AppUpdateRepository.markCheckedNow(ctx, completedAt)
                         val info = result.info
                         val sameVersionFile = _uiState.value.downloadedApkFile?.takeIf {
                             it.exists() && _uiState.value.availableUpdate?.tagName == info.tagName
                         }
-                        val dismissed = AppUpdateRepository.isVersionDismissed(ctx, info.tagName)
+                        val skippedThisSession = dismissedTagInSession == info.tagName
                         _uiState.update {
                             it.copy(
                                 availableUpdate = info,
-                                showDialog = !dismissed,
+                                showDialog = !skippedThisSession,
                                 downloadedApkFile = sameVersionFile,
                                 dialogError = null
                             )
                         }
                     }
                     is UpdateCheckResult.UpToDate -> {
-                        AppUpdateRepository.markCheckedNow(ctx)
+                        val completedAt = System.currentTimeMillis()
+                        lastBackgroundCheckMs = completedAt
+                        AppUpdateRepository.markCheckedNow(ctx, completedAt)
                         _uiState.update { it.copy(availableUpdate = null) }
                     }
                     is UpdateCheckResult.Error -> {
-                        // En verificación automática no interrumpimos al usuario si no hay red.
+                        // Búsqueda silenciosa: sin internet o si hay error, no mostramos nada.
                     }
                 }
             } finally {
-                _uiState.update { it.copy(isChecking = false) }
+                isBackgroundChecking = false
             }
         }
     }
@@ -84,6 +100,7 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
         val ctx = getApplication<Application>().applicationContext
 
         viewModelScope.launch {
+            dismissedTagInSession = null
             AppUpdateRepository.clearDismissedVersion(ctx)
             _uiState.update {
                 it.copy(
@@ -95,7 +112,9 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 when (val result = AppUpdateRepository.checkForUpdate(BuildConfig.VERSION_NAME)) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        AppUpdateRepository.markCheckedNow(ctx)
+                        val completedAt = System.currentTimeMillis()
+                        lastBackgroundCheckMs = completedAt
+                        AppUpdateRepository.markCheckedNow(ctx, completedAt)
                         val info = result.info
                         val sameVersionFile = _uiState.value.downloadedApkFile?.takeIf {
                             it.exists() && _uiState.value.availableUpdate?.tagName == info.tagName
@@ -112,7 +131,9 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                     is UpdateCheckResult.UpToDate -> {
-                        AppUpdateRepository.markCheckedNow(ctx)
+                        val completedAt = System.currentTimeMillis()
+                        lastBackgroundCheckMs = completedAt
+                        AppUpdateRepository.markCheckedNow(ctx, completedAt)
                         _uiState.update {
                             it.copy(
                                 availableUpdate = null,
@@ -288,6 +309,7 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
         val ctx = getApplication<Application>().applicationContext
         if (rememberSkip) {
             _uiState.value.availableUpdate?.let { info ->
+                dismissedTagInSession = info.tagName
                 AppUpdateRepository.dismissVersion(ctx, info.tagName)
             }
         }

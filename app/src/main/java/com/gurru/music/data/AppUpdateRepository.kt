@@ -44,7 +44,7 @@ object AppUpdateRepository {
         "https://api.github.com/repos/jhhonathan1996201/gurru-music-native/releases/latest"
     const val RELEASES_PAGE_URL =
         "https://github.com/jhhonathan1996201/gurru-music-native/releases/latest"
-    const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    const val AUTO_CHECK_INTERVAL_MS = 2L * 60L * 1000L
 
     private const val PREFS_NAME = "gurru_app_update_prefs"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
