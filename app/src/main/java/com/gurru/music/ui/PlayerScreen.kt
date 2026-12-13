@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -69,6 +71,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -78,7 +81,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.gurru.music.data.AudioQualityDetector
+import com.gurru.music.data.AudioQualityTier
+import com.gurru.music.data.AudioStreamInfo
 import com.gurru.music.data.DownloadStatus
+import com.gurru.music.data.HiResAudioPreferences
 import com.gurru.music.data.LyricsData
 import com.gurru.music.data.TrackOrigin
 import com.gurru.music.data.YoutubeSearchResult
@@ -112,6 +119,8 @@ import com.gurru.music.data.Track
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.player.RepeatMode
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruDialogBackground
+import com.gurru.music.ui.theme.GurruDialogFieldBackground
 import com.gurru.music.ui.theme.GurruPillBottom
 import com.gurru.music.ui.theme.GurruRowBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
@@ -140,6 +149,7 @@ fun PlayerScreen(
     val durationMs by viewModel.durationMs.collectAsState()
     val shuffle by viewModel.shuffle.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
+    val audioInfo by viewModel.currentAudioInfo.collectAsState()
 
     val lyricsData by viewModel.lyricsData.collectAsState()
     val loadingLyrics by viewModel.loadingLyrics.collectAsState()
@@ -163,7 +173,15 @@ fun PlayerScreen(
     }
     var showLyrics by remember { mutableStateOf(false) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showAudioInfoDialog by remember { mutableStateOf(false) }
     var resolvingAlbum by remember { mutableStateOf(false) }
+
+    if (showAudioInfoDialog && audioInfo != null) {
+        AudioInfoDialog(
+            info = audioInfo!!,
+            onDismiss = { showAudioInfoDialog = false }
+        )
+    }
 
     if (showAddToPlaylist && track != null) {
         val activeTrack = track!!
@@ -377,6 +395,63 @@ fun PlayerScreen(
                 .fillMaxWidth()
                 .then(if (canOpenAlbum) Modifier.clickable { openAlbumAction() } else Modifier)
         )
+
+        val currentAudio = audioInfo
+        if (track != null && currentAudio != null) {
+            val isHiRes = currentAudio.tier == AudioQualityTier.HI_RES
+            val isLossless = currentAudio.isLossless
+            val badgeBorderColor = when {
+                isHiRes -> Color(0xFFFFD54F).copy(alpha = 0.72f)
+                isLossless -> theme.accent.copy(alpha = 0.65f)
+                else -> theme.soft.copy(alpha = 0.22f)
+            }
+            val badgeBgColor = when {
+                isHiRes -> Color(0x22FFD54F)
+                isLossless -> theme.accent.copy(alpha = 0.14f)
+                else -> GurruRowBackground
+            }
+            val badgeTextColor = when {
+                isHiRes -> Color(0xFFFFD54F)
+                isLossless -> theme.accent
+                else -> theme.soft
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(badgeBgColor)
+                        .border(1.dp, badgeBorderColor, RoundedCornerShape(12.dp))
+                        .clickable { showAudioInfoDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = badgeTextColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    val prefix = when {
+                        isHiRes -> "HI-RES · "
+                        isLossless -> "LOSSLESS · "
+                        else -> ""
+                    }
+                    Text(
+                        text = "$prefix${currentAudio.detailedSpec()}",
+                        fontSize = 11.sp,
+                        fontWeight = if (isLossless) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = badgeTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
 
         Row(
             modifier = Modifier
@@ -1416,5 +1491,114 @@ private fun ImmersiveLyricsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AudioInfoDialog(
+    info: AudioStreamInfo,
+    onDismiss: () -> Unit
+) {
+    val theme = LocalGurruTheme.current
+    val context = LocalContext.current
+    val floatPcm by HiResAudioPreferences.floatPcmEnabled.collectAsState()
+    val outputLabel = remember(info) { AudioQualityDetector.detectActiveAudioOutputLabel(context) }
+    val tierColor = when (info.tier) {
+        AudioQualityTier.HI_RES -> Color(0xFFFFD54F)
+        AudioQualityTier.LOSSLESS -> theme.accent
+        else -> Color.White
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = GurruDialogBackground,
+        tonalElevation = 0.dp,
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.GraphicEq,
+                    contentDescription = null,
+                    tint = tierColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Calidad de audio",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GurruDialogFieldBackground)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AudioDetailRow("Nivel", info.tier.label, valueColor = tierColor)
+                AudioDetailRow("Formato", info.codecLabel.ifBlank { "Estándar" })
+                val depthRate = buildList {
+                    if (info.bitDepth > 0) add("${info.bitDepth}-bit")
+                    val rate = AudioQualityDetector.formatSampleRate(info.sampleRateHz)
+                    if (rate.isNotEmpty()) add(rate)
+                }.joinToString(" / ").ifBlank { "No reportado" }
+                AudioDetailRow("Resolución", depthRate)
+                val bitrateText = when {
+                    info.bitrateKbps > 0 -> "${info.bitrateKbps} kbps"
+                    info.isLossless -> "Sin pérdida (variable)"
+                    else -> "Automático"
+                }
+                AudioDetailRow("Bitrate", bitrateText)
+                val chText = when (info.channelCount) {
+                    1 -> "Mono (1 canal)"
+                    2 -> "Estéreo (2 canales)"
+                    in 3..16 -> "${info.channelCount} canales"
+                    else -> "Estéreo"
+                }
+                AudioDetailRow("Canales", chText)
+                AudioDetailRow(
+                    "Motor activo",
+                    if (floatPcm) "Float PCM (24/32-bit)" else "PCM estándar (16-bit)"
+                )
+                AudioDetailRow("Salida detectada", outputLabel)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar", color = theme.accent, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AudioDetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = Color.White
+) {
+    val theme = LocalGurruTheme.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            color = theme.soft
+        )
+        Text(
+            text = value,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
+        )
     }
 }

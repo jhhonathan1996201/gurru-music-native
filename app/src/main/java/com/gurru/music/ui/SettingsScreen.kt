@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.gurru.music.BuildConfig
+import com.gurru.music.data.AudioQualityDetector
 import com.gurru.music.data.BackupSummary
 import com.gurru.music.data.FeedbackCategory
 import com.gurru.music.data.FeedbackEntry
@@ -109,6 +111,10 @@ fun SettingsScreen(
     val syncBusy = authViewModel?.syncBusy?.collectAsState()?.value ?: false
     val syncStatusMessage = authViewModel?.syncStatusMessage?.collectAsState()?.value
     val updateState = appUpdateViewModel?.uiState?.collectAsState()?.value
+    val hiResFloatPcm by viewModel.hiResFloatPcm.collectAsState()
+    val hiResRestartNotice by viewModel.hiResRestartNotice.collectAsState()
+    val context = LocalContext.current
+    val outputRoute = remember(hiResFloatPcm) { AudioQualityDetector.detectActiveAudioOutputLabel(context) }
     val feedbackEntries by viewModel.feedbackEntries.collectAsState()
     val feedbackSending by viewModel.feedbackSending.collectAsState()
     val feedbackStatusMessage by viewModel.feedbackStatusMessage.collectAsState()
@@ -793,6 +799,73 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+        item {
+            Text(
+                text = "Audio Hi-Res y FLAC",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = theme.soft,
+                modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GurruRowBackground)
+                    .border(1.dp, theme.soft.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                    .padding(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.setHiResFloatPcm(!hiResFloatPcm) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Salida PCM Float (24/32-bit)",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Conserva el rango dinámico completo (24/32-bit) en FLAC, WAV y DACs USB.",
+                            fontSize = 12.sp,
+                            color = theme.soft.copy(alpha = 0.85f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = hiResFloatPcm,
+                        onCheckedChange = { viewModel.setHiResFloatPcm(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = GurruBackground,
+                            checkedTrackColor = theme.accent
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Formatos locales sin pérdida: FLAC · WAV · ALAC · AIFF",
+                    fontSize = 12.sp,
+                    color = theme.soft
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = "Salida detectada: $outputRoute",
+                    fontSize = 12.sp,
+                    color = theme.accent
+                )
+                if (hiResRestartNotice) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Reinicia la app para aplicar este ajuste en el motor de audio.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFD54F)
+                    )
                 }
             }
         }

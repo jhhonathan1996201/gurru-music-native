@@ -12,15 +12,23 @@ import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.gurru.music.data.AudioQualityDetector
+import com.gurru.music.data.AudioStreamInfo
+import com.gurru.music.data.HiResAudioPreferences
 import com.gurru.music.data.PlaybackStateStore
 import com.gurru.music.data.SavedPlaybackState
 import com.gurru.music.data.Track
@@ -116,6 +124,9 @@ object PlayerManager {
     private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
 
+    private val _currentAudioInfo = MutableStateFlow<AudioStreamInfo?>(null)
+    val currentAudioInfo: StateFlow<AudioStreamInfo?> = _currentAudioInfo.asStateFlow()
+
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             when (state) {
@@ -192,12 +203,57 @@ object PlayerManager {
                 _positionMs.value = player.currentPosition.coerceAtLeast(0L)
             }
         }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val activeTrack = _currentTrack.value
+            var foundFormat: Format? = null
+            for (group in tracks.groups) {
+                if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                    for (i in 0 until group.length) {
+                        if (group.isTrackSelected(i)) {
+                            foundFormat = group.getTrackFormat(i)
+                            break
+                        }
+                    }
+                    if (foundFormat != null) break
+                }
+            }
+            if (foundFormat != null) {
+                val runtimeCodec = AudioQualityDetector.codecFromMimeOrExtension(
+                    mimeType = foundFormat.sampleMimeType ?: foundFormat.codecs,
+                    fileNameOrPath = activeTrack?.audioUri
+                )
+                val runtimeSampleRate = foundFormat.sampleRate
+                    .takeIf { it != Format.NO_VALUE && it > 0 } ?: 0
+                val runtimeBitDepth = AudioQualityDetector.bitDepthFromPcmEncoding(foundFormat.pcmEncoding)
+                val rawBitrate = when {
+                    foundFormat.bitrate != Format.NO_VALUE && foundFormat.bitrate > 0 ->
+                        foundFormat.bitrate
+                    foundFormat.averageBitrate != Format.NO_VALUE && foundFormat.averageBitrate > 0 ->
+                        foundFormat.averageBitrate
+                    else -> 0
+                }
+                val runtimeBitrateKbps = if (rawBitrate > 0) rawBitrate / 1000 else 0
+                val runtimeChannels = foundFormat.channelCount
+                    .takeIf { it != Format.NO_VALUE && it > 0 } ?: 0
+                _currentAudioInfo.value = AudioQualityDetector.mergeTrackAndRuntimeFormat(
+                    track = activeTrack,
+                    runtimeCodec = runtimeCodec,
+                    runtimeSampleRateHz = runtimeSampleRate,
+                    runtimeBitDepth = runtimeBitDepth,
+                    runtimeBitrateKbps = runtimeBitrateKbps,
+                    runtimeChannels = runtimeChannels
+                )
+            }
+        }
     }
 
     fun init(context: Context) {
         if (::appContext.isInitialized && ::player.isInitialized) return
         appContext = context.applicationContext
         PlaybackStateStore.init(appContext)
+        HiResAudioPreferences.init(appContext)
+        val floatPcm = HiResAudioPreferences.isFloatPcmEnabled(appContext)
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(YoutubeRepository.STREAM_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
@@ -208,7 +264,19 @@ object PlayerManager {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.CONTENT_TYPE_MUSIC)
             .build()
-        player = ExoPlayer.Builder(appContext)
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(floatPcm)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        player = ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
@@ -248,6 +316,7 @@ object PlayerManager {
         radioJob = null
         ++loadGeneration
         ++queueEpoch
+        _currentAudioInfo.value = null
         if (::player.isInitialized) {
             try {
                 player.removeListener(listener)
@@ -530,6 +599,7 @@ object PlayerManager {
         val initialDurationMs = (track.durationSec * 1000.0).toLong().coerceAtLeast(0L)
         _currentIndex.value = index
         _currentTrack.value = track
+        _currentAudioInfo.value = AudioQualityDetector.fromTrack(track)
         _durationMs.value = initialDurationMs
         _positionMs.value = if (pendingRestorePositionMs > 0L) pendingRestorePositionMs else 0L
 
@@ -896,6 +966,7 @@ object PlayerManager {
             }
             if (ownsPlayer) PlaybackStateStore.clear()
             _currentTrack.value = null
+            _currentAudioInfo.value = null
             _isPlaying.value = false
             _positionMs.value = 0L
             _durationMs.value = 0L
@@ -946,6 +1017,7 @@ object PlayerManager {
             queueManager.currentTrack()
         } ?: return
         _currentTrack.value = track
+        _currentAudioInfo.value = AudioQualityDetector.fromTrack(track)
         val dur = (track.durationSec * 1000.0).toLong().coerceAtLeast(0L)
         _durationMs.value = dur
         val safePos = if (dur > 0L) saved.positionMs.coerceIn(0L, dur) else saved.positionMs

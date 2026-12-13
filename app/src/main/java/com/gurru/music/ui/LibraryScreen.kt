@@ -40,9 +40,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
@@ -132,7 +134,9 @@ fun LibraryScreen(
     var drill by remember { mutableStateOf<DrillGroup?>(null) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var showRepairDialog by remember { mutableStateOf(false) }
+    var onlyHiRes by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
+    val hiResCount = remember(tracks) { tracks.count { it.isLossless } }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -176,12 +180,13 @@ fun LibraryScreen(
     BackHandler(enabled = drill != null) { drill = null }
     BackHandler(enabled = drill == null) { activity?.moveTaskToBack(true) }
 
-    val filtered = remember(tracks, query, sortOrder) {
+    val filtered = remember(tracks, query, sortOrder, onlyHiRes) {
+        val hiResFiltered = if (onlyHiRes) tracks.filter { it.isLossless } else tracks
         val matching = if (query.isBlank()) {
-            tracks
+            hiResFiltered
         } else {
             val q = query.trim().lowercase()
-            tracks.filter {
+            hiResFiltered.filter {
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
                     it.album.lowercase().contains(q)
@@ -389,6 +394,24 @@ fun LibraryScreen(
                     }
                 }
             }
+            if (hasPermission) {
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(
+                    onClick = { viewModel.scanLibrary() },
+                    enabled = !scanning,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(GurruRowBackground)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Reescanear biblioteca",
+                        tint = if (scanning) theme.accent else theme.soft,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
         }
 
         /* Sub-pestañas, con su línea inferior, como en la app actual. */
@@ -433,7 +456,10 @@ fun LibraryScreen(
         if (hasPermission && tracks.isNotEmpty() && drill == null && tab != LibTab.PLAYLISTS) {
             LibrarySortBar(
                 sortOrder = sortOrder,
-                onSelect = { viewModel.setSortOrder(it) }
+                onlyHiRes = onlyHiRes,
+                hiResCount = hiResCount,
+                onSelect = { viewModel.setSortOrder(it) },
+                onToggleHiRes = { onlyHiRes = !onlyHiRes }
             )
         }
 
@@ -570,12 +596,61 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    TrackList(
-                        tracks = filtered,
-                        viewModel = viewModel,
-                        onOpenPlayer = onOpenPlayer,
-                        onAddToPlaylist = { playlistTargetTrack = it }
-                    )
+                    if (onlyHiRes && filtered.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = null,
+                                tint = Color(0xFFFFD54F),
+                                modifier = Modifier.size(42.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "No se encontraron archivos FLAC / Hi-Res",
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Copia música en formato .flac, .wav, .alac o .aiff en la carpeta Music o Download de tu teléfono y toca Reescanear.",
+                                color = theme.soft,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { viewModel.scanLibrary() },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = theme.accent,
+                                        contentColor = GurruBackground
+                                    )
+                                ) {
+                                    Text("Reescanear", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onlyHiRes = false },
+                                    border = BorderStroke(1.dp, theme.softBlue.copy(alpha = 0.4f))
+                                ) {
+                                    Text("Ver todas", color = Color.White)
+                                }
+                            }
+                        }
+                    } else {
+                        TrackList(
+                            tracks = filtered,
+                            viewModel = viewModel,
+                            onOpenPlayer = onOpenPlayer,
+                            onAddToPlaylist = { playlistTargetTrack = it }
+                        )
+                    }
                 }
             }
             tab == LibTab.PLAYLISTS -> {
@@ -829,12 +904,17 @@ private fun groupBy(tracks: List<Track>, sortOrder: LibrarySortOrder, key: (Trac
 @Composable
 private fun LibrarySortBar(
     sortOrder: LibrarySortOrder,
-    onSelect: (LibrarySortOrder) -> Unit
+    onlyHiRes: Boolean,
+    hiResCount: Int,
+    onSelect: (LibrarySortOrder) -> Unit,
+    onToggleHiRes: () -> Unit
 ) {
     val theme = LocalGurruTheme.current
+    val hiResGold = Color(0xFFFFD54F)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
             .padding(top = 8.dp, bottom = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -877,6 +957,33 @@ private fun LibrarySortBar(
                     color = if (selected) theme.accent else Color.White
                 )
             }
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (onlyHiRes) hiResGold.copy(alpha = 0.2f) else GurruRowBackground)
+                .border(
+                    width = 1.dp,
+                    color = if (onlyHiRes) hiResGold else theme.softBlue.copy(alpha = 0.2f),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                .clickable { onToggleHiRes() }
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.GraphicEq,
+                contentDescription = null,
+                tint = if (onlyHiRes) hiResGold else theme.soft,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = if (hiResCount > 0) "Hi-Res / FLAC ($hiResCount)" else "Hi-Res / FLAC",
+                fontSize = 12.sp,
+                fontWeight = if (onlyHiRes) FontWeight.Bold else FontWeight.Normal,
+                color = if (onlyHiRes) hiResGold else Color.White
+            )
         }
     }
 }
@@ -987,13 +1094,35 @@ fun TrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = if (track.album.isBlank()) track.artist else "${track.artist} · ${track.album}",
-                fontSize = 12.5.sp,
-                color = theme.soft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (track.album.isBlank()) track.artist else "${track.artist} · ${track.album}",
+                    fontSize = 12.5.sp,
+                    color = theme.soft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                val badge = track.qualityBadge
+                if (badge.isNotEmpty()) {
+                    val isHiResBadge = badge == "HI-RES"
+                    val badgeColor = if (isHiResBadge) Color(0xFFFFD54F) else theme.accent
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = badge,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = badgeColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(badgeColor.copy(alpha = 0.16f))
+                            .border(0.75.dp, badgeColor.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
         }
         if (onToggleFavorite != null) {
             IconButton(

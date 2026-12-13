@@ -13,6 +13,7 @@ import com.gurru.music.data.FeedbackEntry
 import com.gurru.music.data.FeedbackRepository
 import com.gurru.music.data.FeedbackSendResult
 import com.gurru.music.data.FeedbackSyncScheduler
+import com.gurru.music.data.HiResAudioPreferences
 import com.gurru.music.data.ThemeRepository
 import com.gurru.music.player.PlayerManager
 import com.gurru.music.ui.theme.GurruTheme
@@ -37,9 +38,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     init {
         FeedbackRepository.init(application.applicationContext)
+        HiResAudioPreferences.init(application.applicationContext)
     }
 
     val themes: List<GurruTheme> = GurruThemes
+
+    val hiResFloatPcm: StateFlow<Boolean> = HiResAudioPreferences.floatPcmEnabled
+    private val _hiResRestartNotice = MutableStateFlow(false)
+    val hiResRestartNotice: StateFlow<Boolean> = _hiResRestartNotice.asStateFlow()
+
+    fun setHiResFloatPcm(enabled: Boolean) {
+        HiResAudioPreferences.setFloatPcmEnabled(
+            getApplication<Application>().applicationContext,
+            enabled
+        )
+        _hiResRestartNotice.value = true
+    }
 
     val theme: StateFlow<GurruTheme> = repository.themeName
         .map { themeByName(it) }

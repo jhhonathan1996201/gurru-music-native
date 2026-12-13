@@ -45,6 +45,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     val durationMs = PlayerManager.durationMs
     val shuffle = PlayerManager.shuffle
     val repeatMode = PlayerManager.repeatMode
+    val currentAudioInfo = PlayerManager.currentAudioInfo
 
     val localFavoriteIds = FavoritesRepository.localFavoriteIds
     val youtubeFavorites = FavoritesRepository.youtubeFavorites

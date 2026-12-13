@@ -11,13 +11,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/* Escaneo de la música del teléfono (MediaStore). Traducción casi línea
-   por línea de LocalMusicPlugin.java de la app Capacitor: misma
-   proyección, mismo filtro (IS_MUSIC != 0 o duración >= 60 s), mismo
-   descarte de audios de WhatsApp (nombres aud/ptt o ruta con whatsapp)
-   y misma carpeta padre. La única diferencia: devuelve List<Track> por
-   corrutina en vez de un objeto JSON, y la URI se usa directa con
-   ExoPlayer (ya no hace falta convertFileSrc). */
+/* Escaneo de la música del teléfono (MediaStore). Incluyendo formatos
+   sin pérdida y Hi-Res (.flac, .wav, .alac, .aiff) con lectura rápida
+   de cabecera para conocer bitDepth y sampleRate reales. */
 class MediaStoreScanner(private val context: Context) {
 
     /** Permiso de lectura de audio según la versión de Android. */
@@ -33,7 +29,7 @@ class MediaStoreScanner(private val context: Context) {
 
     suspend fun scan(): List<Track> = withContext(Dispatchers.IO) {
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val projection = arrayOf(
+        val projectionList = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
@@ -43,13 +39,23 @@ class MediaStoreScanner(private val context: Context) {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.DATA,
             MediaStore.Audio.Media.DATE_ADDED,
-            MediaStore.Audio.Media.DATE_MODIFIED
+            MediaStore.Audio.Media.DATE_MODIFIED,
+            MediaStore.Audio.Media.MIME_TYPE
         )
-        /* Música marcada como tal, o audios largos aunque no estén
-           marcados (algunos MP3 no traen IS_MUSIC). Los tonos y sonidos
-           cortos quedan fuera por duración. */
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            projectionList += MediaStore.Audio.Media.BITRATE
+        }
+        val projection = projectionList.toTypedArray()
+
+        /* Música marcada como tal, audios largos (>= 60 s) o archivos sin pérdida
+           (.flac, .wav, .aiff, .alac) aunque Android no les ponga IS_MUSIC. */
         val selection = MediaStore.Audio.Media.IS_MUSIC + " != 0 OR " +
-            MediaStore.Audio.Media.DURATION + " >= 60000"
+            MediaStore.Audio.Media.DURATION + " >= 60000 OR " +
+            MediaStore.Audio.Media.MIME_TYPE + " LIKE '%flac%' OR " +
+            MediaStore.Audio.Media.MIME_TYPE + " LIKE '%wav%' OR " +
+            MediaStore.Audio.Media.MIME_TYPE + " LIKE '%aiff%' OR " +
+            MediaStore.Audio.Media.MIME_TYPE + " LIKE '%alac%'"
+
         val songs = ArrayList<Track>()
         val cursor = context.contentResolver.query(
             collection, projection, selection, null,
@@ -66,6 +72,13 @@ class MediaStoreScanner(private val context: Context) {
             val iPath = it.getColumnIndex(MediaStore.Audio.Media.DATA)
             val iDateAdded = it.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
             val iDateModified = it.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val iMimeType = it.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val iBitrate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                it.getColumnIndex(MediaStore.Audio.Media.BITRATE)
+            } else {
+                -1
+            }
+
             while (it.moveToNext()) {
                 val id = if (iId >= 0) it.getLong(iId) else -1L
                 if (id < 0) continue
@@ -107,6 +120,22 @@ class MediaStoreScanner(private val context: Context) {
                 val dateAdded = if (iDateAdded >= 0) it.getLong(iDateAdded) else 0L
                 val dateModified = if (iDateModified >= 0) it.getLong(iDateModified) else 0L
                 val addedSec = maxOf(dateAdded, dateModified)
+                val mimeType = if (iMimeType >= 0) it.getString(iMimeType) else null
+                val bitrateBps = if (iBitrate >= 0) it.getInt(iBitrate) else 0
+                val bitrateKbps = if (bitrateBps > 0) bitrateBps / 1000 else 0
+
+                val audioContentUri = ContentUris.withAppendedId(collection, id)
+                val codec = AudioQualityDetector.codecFromMimeOrExtension(mimeType, name ?: path)
+                var sampleRateHz = 0
+                var bitDepth = 0
+                if (codec == "FLAC" || codec == "WAV") {
+                    val headerInfo = readLosslessHeader(audioContentUri, codec)
+                    if (headerInfo != null) {
+                        sampleRateHz = headerInfo.first
+                        bitDepth = headerInfo.second
+                    }
+                }
+
                 val repairedCover = AudioMetadataRepairer.repairedCoverFile(context, "local-$id")
                 val artUri = when {
                     repairedCover.exists() && repairedCover.length() > 0L ->
@@ -126,13 +155,38 @@ class MediaStoreScanner(private val context: Context) {
                         album = album,
                         durationSec = durMs / 1000.0,
                         artUri = artUri,
-                        audioUri = ContentUris.withAppendedId(collection, id).toString(),
+                        audioUri = audioContentUri.toString(),
                         folder = folder,
-                        dateAddedSec = addedSec
+                        dateAddedSec = addedSec,
+                        audioFormat = codec,
+                        sampleRateHz = sampleRateHz,
+                        bitDepth = bitDepth,
+                        bitrateKbps = bitrateKbps
                     )
                 )
             }
         }
         songs
+    }
+
+    private fun readLosslessHeader(uri: Uri, codec: String): Pair<Int, Int>? {
+        return runCatching {
+            val buf = ByteArray(128)
+            var totalRead = 0
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                while (totalRead < buf.size) {
+                    val n = stream.read(buf, totalRead, buf.size - totalRead)
+                    if (n <= 0) break
+                    totalRead += n
+                }
+            }
+            if (totalRead < 36) return null
+            val slice = if (totalRead == buf.size) buf else buf.copyOf(totalRead)
+            when (codec) {
+                "FLAC" -> AudioQualityDetector.parseFlacStreamInfo(slice)
+                "WAV" -> AudioQualityDetector.parseWavFormatInfo(slice)
+                else -> null
+            }
+        }.getOrNull()
     }
 }
