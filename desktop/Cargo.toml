@@ -1,0 +1,29 @@
+[package]
+name = "gurru-music-desktop"
+version = "1.0.0"
+edition = "2021"
+description = "Gurru Music — Reproductor nativo de escritorio en Rust puro (Hi-Res/FLAC, YouTube InnerTube, Letras sincronizadas y Firebase Sync)"
+authors = ["Gurru Music"]
+
+[dependencies]
+eframe = "0.29"
+egui_extras = { version = "0.29", features = ["all_loaders"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rodio = { version = "0.20", features = ["symphonia-all"] }
+lofty = "0.21"
+walkdir = "2"
+rfd = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+rand = "0.8"
+urlencoding = "2"
+regex = "1"
+chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

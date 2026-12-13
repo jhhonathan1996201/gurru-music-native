@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths-ignore:
       - 'website/**'
+      - 'desktop/**'
   workflow_dispatch:
     inputs:
       publish_release:
