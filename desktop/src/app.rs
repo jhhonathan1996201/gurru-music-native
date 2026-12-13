@@ -2503,7 +2503,11 @@ fn draw_rotating_vinyl(
         for (c, uv) in corners.iter().zip(uvs.iter()) {
             let rx = c.x * cos_a - c.y * sin_a;
             let ry = c.x * sin_a + c.y * cos_a;
-            mesh.colored_vertex(Pos2::new(center.x + rx, center.y + ry), *uv, Color32::WHITE);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(center.x + rx, center.y + ry),
+                uv: *uv,
+                color: Color32::WHITE,
+            });
         }
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);

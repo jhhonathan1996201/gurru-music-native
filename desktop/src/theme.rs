@@ -414,30 +414,30 @@ pub fn apply_egui_visuals(ctx: &egui::Context, palette: &ThemePalette) {
         palette.accent.b(),
         72,
     );
-    visuals.selection.stroke = Stroke::new(1.2, palette.accent);
+    visuals.selection.stroke = Stroke::new(1.2_f32, palette.accent);
 
     visuals.widgets.noninteractive.bg_fill = palette.card_bg;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.border_color);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.text_secondary);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.border_color);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.text_secondary);
     visuals.widgets.noninteractive.rounding = Rounding::same(10.0);
 
     visuals.widgets.inactive.bg_fill = palette.surface_top;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border_color);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.text_primary);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.border_color);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text_primary);
     visuals.widgets.inactive.rounding = Rounding::same(10.0);
 
     visuals.widgets.hovered.bg_fill = palette.surface_bottom;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.3, palette.accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2, palette.text_primary);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.3_f32, palette.accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2_f32, palette.text_primary);
     visuals.widgets.hovered.rounding = Rounding::same(10.0);
 
     visuals.widgets.active.bg_fill = palette.accent_end;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.5, palette.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::BLACK);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, palette.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::BLACK);
     visuals.widgets.active.rounding = Rounding::same(10.0);
 
     visuals.window_rounding = Rounding::same(14.0);
-    visuals.window_stroke = Stroke::new(1.0, palette.border_color);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette.border_color);
     ctx.set_visuals(visuals);
 }
 
