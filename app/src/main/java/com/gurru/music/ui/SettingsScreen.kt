@@ -85,13 +85,15 @@ import com.gurru.music.data.FeedbackCategory
 import com.gurru.music.data.FeedbackEntry
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.theme.GurruBackground
+import com.gurru.music.ui.theme.GurruColorPreset
 import com.gurru.music.ui.theme.GurruDesignStyle
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.GurruDialogFieldBackground
 import com.gurru.music.ui.theme.GurruRowBackground
+import com.gurru.music.ui.theme.GurruStylePreset
 import com.gurru.music.ui.theme.GurruTheme
-import com.gurru.music.ui.theme.GurruThemeCategory
 import com.gurru.music.ui.theme.LocalGurruTheme
+import com.gurru.music.ui.theme.resolveGurruTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -406,31 +408,33 @@ fun SettingsScreen(
                 modifier = Modifier.padding(bottom = 10.dp)
             )
             Text(
-                text = GurruThemeCategory.SIGNATURE_STYLES.title,
+                text = "Estilo de diseño",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
             Text(
-                text = GurruThemeCategory.SIGNATURE_STYLES.subtitle,
+                text = "Cambia fondo, bordes, formas y portada del reproductor",
                 fontSize = 12.sp,
                 color = theme.soft.copy(alpha = 0.78f),
                 modifier = Modifier.padding(bottom = 10.dp)
             )
         }
-        items(viewModel.signatureThemes.chunked(2), key = { "sig-${it.firstOrNull()?.name ?: ""}" }) { row ->
+        items(viewModel.stylePresets.chunked(2), key = { "style-${it.firstOrNull()?.id ?: ""}" }) { row ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                for (t in row) {
-                    val active = t.name == currentTheme.name
-                    SignatureThemeCard(
-                        themeItem = t,
+                for (styleItem in row) {
+                    val active = styleItem.id == currentTheme.styleId
+                    val previewTheme = resolveGurruTheme(styleItem.id, currentTheme.colorId)
+                    StylePresetCard(
+                        styleItem = styleItem,
+                        previewTheme = previewTheme,
                         active = active,
-                        onSelect = { viewModel.selectTheme(t.name) },
+                        onSelect = { viewModel.selectStyle(styleItem.id) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -442,32 +446,31 @@ fun SettingsScreen(
         item {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = GurruThemeCategory.CLASSIC_NEON.title,
+                text = "Color de acento",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White
             )
             Text(
-                text = GurruThemeCategory.CLASSIC_NEON.subtitle,
+                text = "Se aplica sobre el estilo activo sin perder tu diseño",
                 fontSize = 12.sp,
                 color = theme.soft.copy(alpha = 0.78f),
                 modifier = Modifier.padding(bottom = 10.dp)
             )
         }
-        // 7 temas clásicos en cuadrícula compacta de 2 columnas
-        items(viewModel.classicThemes.chunked(2), key = { "classic-${it.firstOrNull()?.name ?: ""}" }) { row ->
+        items(viewModel.colorPresets.chunked(2), key = { "color-${it.firstOrNull()?.id ?: ""}" }) { row ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                for (t in row) {
-                    val active = t.name == currentTheme.name
-                    ClassicThemeCard(
-                        themeItem = t,
+                for (colorItem in row) {
+                    val active = colorItem.id == currentTheme.colorId
+                    ColorPresetCard(
+                        colorItem = colorItem,
                         active = active,
-                        onSelect = { viewModel.selectTheme(t.name) },
+                        onSelect = { viewModel.selectColor(colorItem.id) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1421,13 +1424,14 @@ private fun ImportBackupConfirmDialog(
 }
 
 @Composable
-private fun SignatureThemeCard(
-    themeItem: GurruTheme,
+private fun StylePresetCard(
+    styleItem: GurruStylePreset,
+    previewTheme: GurruTheme,
     active: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = if (themeItem.designStyle == GurruDesignStyle.CYBER_GRID) {
+    val cardShape = if (styleItem.designStyle == GurruDesignStyle.CYBER_GRID) {
         RoundedCornerShape(10.dp)
     } else {
         RoundedCornerShape(14.dp)
@@ -1436,18 +1440,18 @@ private fun SignatureThemeCard(
         modifier = modifier
             .clip(cardShape)
             .background(
-                if (active) themeItem.accent.copy(alpha = 0.16f)
+                if (active) previewTheme.accent.copy(alpha = 0.16f)
                 else Color.White.copy(alpha = 0.05f)
             )
             .border(
                 width = if (active) 2.dp else 1.dp,
-                color = if (active) themeItem.accent else Color.White.copy(alpha = 0.14f),
+                color = if (active) previewTheme.accent else Color.White.copy(alpha = 0.14f),
                 shape = cardShape
             )
             .clickable(onClick = onSelect)
             .padding(10.dp)
     ) {
-        val previewShape = when (themeItem.designStyle) {
+        val previewShape = when (styleItem.designStyle) {
             GurruDesignStyle.CYBER_GRID -> RoundedCornerShape(6.dp)
             GurruDesignStyle.GLASS_AURORA -> RoundedCornerShape(12.dp)
             else -> RoundedCornerShape(10.dp)
@@ -1457,16 +1461,20 @@ private fun SignatureThemeCard(
                 .fillMaxWidth()
                 .height(54.dp)
                 .clip(previewShape)
-                .background(Brush.verticalGradient(listOf(themeItem.background, themeItem.backgroundBottom)))
+                .background(Brush.verticalGradient(listOf(styleItem.background, styleItem.backgroundBottom)))
                 .border(
                     width = 1.dp,
-                    brush = Brush.horizontalGradient(listOf(themeItem.accent.copy(alpha = 0.65f), themeItem.accent2.copy(alpha = 0.65f))),
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            previewTheme.accent.copy(alpha = 0.65f),
+                            previewTheme.accent2.copy(alpha = 0.65f)
+                        )
+                    ),
                     shape = previewShape
                 )
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
-            // Muestra visual de forma según el estilo
-            when (themeItem.designStyle) {
+            when (styleItem.designStyle) {
                 GurruDesignStyle.VINYL_STUDIO -> {
                     Box(
                         modifier = Modifier
@@ -1474,14 +1482,14 @@ private fun SignatureThemeCard(
                             .align(Alignment.CenterStart)
                             .clip(CircleShape)
                             .background(Color(0xFF141110))
-                            .border(2.dp, themeItem.accent, CircleShape),
+                            .border(2.dp, previewTheme.accent, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(9.dp)
                                 .clip(CircleShape)
-                                .background(themeItem.soft)
+                                .background(previewTheme.soft)
                         )
                     }
                 }
@@ -1491,10 +1499,10 @@ private fun SignatureThemeCard(
                             .size(32.dp)
                             .align(Alignment.CenterStart)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(themeItem.pillTop)
+                            .background(styleItem.pillTop)
                             .border(
                                 width = 1.8.dp,
-                                brush = Brush.linearGradient(listOf(themeItem.accent, themeItem.accent2)),
+                                brush = Brush.linearGradient(listOf(previewTheme.accent, previewTheme.accent2)),
                                 shape = RoundedCornerShape(5.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -1503,7 +1511,7 @@ private fun SignatureThemeCard(
                             modifier = Modifier
                                 .size(10.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(themeItem.accent)
+                                .background(previewTheme.accent)
                         )
                     }
                 }
@@ -1515,20 +1523,23 @@ private fun SignatureThemeCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(themeItem.accent.copy(alpha = 0.35f), themeItem.accent2.copy(alpha = 0.35f))
+                                    listOf(
+                                        previewTheme.accent.copy(alpha = 0.35f),
+                                        previewTheme.accent2.copy(alpha = 0.35f)
+                                    )
                                 )
                             )
-                            .border(1.2.dp, themeItem.softBlue.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
+                            .border(1.2.dp, previewTheme.softBlue.copy(alpha = 0.8f), RoundedCornerShape(12.dp))
                     )
                 }
-                else -> {
+                GurruDesignStyle.AMOLED_MINIMAL -> {
                     Column(
                         modifier = Modifier
                             .size(32.dp)
                             .align(Alignment.CenterStart)
                             .clip(RoundedCornerShape(7.dp))
                             .background(Color.Black)
-                            .border(0.8.dp, themeItem.softBlue.copy(alpha = 0.4f), RoundedCornerShape(7.dp)),
+                            .border(0.8.dp, previewTheme.softBlue.copy(alpha = 0.4f), RoundedCornerShape(7.dp)),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom
                     ) {
@@ -1537,7 +1548,25 @@ private fun SignatureThemeCard(
                                 .padding(bottom = 5.dp)
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(themeItem.accent)
+                                .background(previewTheme.accent)
+                        )
+                    }
+                }
+                GurruDesignStyle.NEON_PILL -> {
+                    Column(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .align(Alignment.CenterStart)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(styleItem.pillTop)
+                            .border(1.dp, previewTheme.softBlue.copy(alpha = 0.55f), RoundedCornerShape(9.dp)),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .background(previewTheme.accent)
                         )
                     }
                 }
@@ -1548,43 +1577,43 @@ private fun SignatureThemeCard(
                     modifier = Modifier
                         .size(20.dp)
                         .align(Alignment.TopEnd)
-                        .background(themeItem.accent, CircleShape),
+                        .background(previewTheme.accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
-                        contentDescription = "Tema activo",
-                        tint = themeItem.background,
+                        contentDescription = "Estilo activo",
+                        tint = styleItem.background,
                         modifier = Modifier.size(13.dp)
                     )
                 }
             } else {
                 Text(
-                    text = themeItem.designStyle.tag,
+                    text = styleItem.designStyle.tag,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = themeItem.accent,
+                    color = previewTheme.accent,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(themeItem.accent.copy(alpha = 0.16f))
+                        .background(previewTheme.accent.copy(alpha = 0.16f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = themeItem.label,
+            text = styleItem.label,
             fontSize = 13.5.sp,
             fontWeight = FontWeight.Bold,
-            color = if (active) themeItem.accent else Color.White,
+            color = if (active) previewTheme.accent else Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = themeItem.subtitle,
+            text = styleItem.subtitle,
             fontSize = 11.sp,
-            color = themeItem.soft.copy(alpha = 0.82f),
+            color = previewTheme.soft.copy(alpha = 0.82f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1592,22 +1621,23 @@ private fun SignatureThemeCard(
 }
 
 @Composable
-private fun ClassicThemeCard(
-    themeItem: GurruTheme,
+private fun ColorPresetCard(
+    colorItem: GurruColorPreset,
     active: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeTheme = LocalGurruTheme.current
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(
-                if (active) themeItem.accent.copy(alpha = 0.18f)
+                if (active) colorItem.accent.copy(alpha = 0.18f)
                 else Color.White.copy(alpha = 0.06f)
             )
             .border(
                 width = if (active) 2.dp else 1.dp,
-                color = if (active) themeItem.accent else Color.White.copy(alpha = 0.15f),
+                color = if (active) colorItem.accent else Color.White.copy(alpha = 0.15f),
                 shape = RoundedCornerShape(12.dp)
             )
             .clickable(onClick = onSelect)
@@ -1618,23 +1648,23 @@ private fun ClassicThemeCard(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(26.dp)
-                .background(themeItem.accent, CircleShape)
+                .background(colorItem.accent, CircleShape)
         ) {
             if (active) {
                 Icon(
                     imageVector = Icons.Default.Check,
-                    contentDescription = "Tema activo",
-                    tint = themeItem.background,
+                    contentDescription = "Color activo",
+                    tint = activeTheme.background,
                     modifier = Modifier.size(16.dp)
                 )
             }
         }
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = themeItem.label,
+            text = colorItem.label,
             fontSize = 13.5.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = if (active) themeItem.accent else Color.White,
+            color = if (active) colorItem.accent else Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

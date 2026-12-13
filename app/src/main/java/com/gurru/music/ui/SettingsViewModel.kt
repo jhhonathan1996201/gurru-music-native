@@ -16,9 +16,13 @@ import com.gurru.music.data.FeedbackSyncScheduler
 import com.gurru.music.data.HiResAudioPreferences
 import com.gurru.music.data.ThemeRepository
 import com.gurru.music.player.PlayerManager
+import com.gurru.music.ui.theme.GurruColorPreset
+import com.gurru.music.ui.theme.GurruColorPresets
+import com.gurru.music.ui.theme.GurruStylePreset
+import com.gurru.music.ui.theme.GurruStylePresets
 import com.gurru.music.ui.theme.GurruTheme
-import com.gurru.music.ui.theme.GurruThemeCategory
 import com.gurru.music.ui.theme.GurruThemes
+import com.gurru.music.ui.theme.encodeThemeId
 import com.gurru.music.ui.theme.themeByName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,10 +47,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val themes: List<GurruTheme> = GurruThemes
-    val signatureThemes: List<GurruTheme> =
-        GurruThemes.filter { it.category == GurruThemeCategory.SIGNATURE_STYLES }
-    val classicThemes: List<GurruTheme> =
-        GurruThemes.filter { it.category == GurruThemeCategory.CLASSIC_NEON }
+    val stylePresets: List<GurruStylePreset> = GurruStylePresets
+    val colorPresets: List<GurruColorPreset> = GurruColorPresets
 
     val hiResFloatPcm: StateFlow<Boolean> = HiResAudioPreferences.floatPcmEnabled
     private val _hiResRestartNotice = MutableStateFlow(false)
@@ -84,6 +86,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun selectTheme(name: String) {
         viewModelScope.launch {
             repository.setThemeName(name)
+        }
+    }
+
+    fun selectStyle(styleId: String) {
+        val currentColorId = theme.value.colorId
+        viewModelScope.launch {
+            repository.setThemeName(encodeThemeId(styleId, currentColorId))
+        }
+    }
+
+    fun selectColor(colorId: String) {
+        val currentStyleId = theme.value.styleId
+        viewModelScope.launch {
+            repository.setThemeName(encodeThemeId(currentStyleId, colorId))
         }
     }
 
