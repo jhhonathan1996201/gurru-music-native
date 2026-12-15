@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gurru-music-rooms",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-14",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MUSIC_ROOM",
+        "class_name": "MusicRoomDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MusicRoomDurableObject"]
+    }
+  ]
+}

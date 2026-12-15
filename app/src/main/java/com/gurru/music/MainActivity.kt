@@ -11,12 +11,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,10 +37,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -64,6 +73,8 @@ import com.gurru.music.ui.DownloadsViewModel
 import com.gurru.music.ui.HomeScreen
 import com.gurru.music.ui.LibraryScreen
 import com.gurru.music.ui.PlayerScreen
+import com.gurru.music.ui.RoomScreen
+import com.gurru.music.ui.RoomViewModel
 import com.gurru.music.ui.SettingsScreen
 import com.gurru.music.ui.SettingsViewModel
 import com.gurru.music.ui.YoutubeViewModel
@@ -136,6 +147,7 @@ fun GurruApp(
     val artistViewModel: ArtistViewModel = viewModel()       // Fase 4
     val authViewModel: AuthViewModel = viewModel()           // Cuentas Firebase opcionales
     val appUpdateViewModel: AppUpdateViewModel = viewModel() // Actualizaciones dentro de la app
+    val roomViewModel: RoomViewModel = viewModel()           // Salas sincronizadas (Escuchar juntos)
 
     val currentTheme by settingsViewModel.theme.collectAsState()
     val context = LocalContext.current
@@ -151,6 +163,7 @@ fun GurruApp(
     val syncBusy by authViewModel.syncBusy.collectAsState()
     val pendingCloudRestore by authViewModel.pendingCloudRestore.collectAsState()
     val updateState by appUpdateViewModel.uiState.collectAsState()
+    val roomState by roomViewModel.state.collectAsState()
 
     val installPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -240,6 +253,13 @@ fun GurruApp(
                                         launchSingleTop = true
                                     }
                                 }
+                            },
+                            activeRoomName = roomState.snapshot?.name,
+                            activeRoomCount = roomState.snapshot?.members?.size ?: 0,
+                            onOpenRooms = {
+                                navController.navigate("rooms") {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -322,11 +342,49 @@ fun GurruApp(
                             onLibraryChanged = { playerViewModel.scanLibrary() }
                         )
                     }
+                    composable("rooms") {
+                        RoomScreen(
+                            viewModel = roomViewModel,
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenPlayer = { navController.navigate("player") }
+                        )
+                    }
                     composable(
                         "coming/{section}",
                         arguments = listOf(navArgument("section") { type = NavType.StringType })
                     ) { entry ->
                         ComingSoonScreen(title = entry.arguments?.getString("section") ?: "")
+                    }
+                }
+
+                val activeSnap = roomState.snapshot
+                if (activeSnap != null && route != "rooms" && route != "auth") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0E2942))
+                            .clickable {
+                                navController.navigate("rooms") { launchSingleTop = true }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF22C55E))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "En sala: ${activeSnap.name} · ${activeSnap.members.size} conectados — Toca para volver",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 

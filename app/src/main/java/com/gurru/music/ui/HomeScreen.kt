@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
@@ -105,6 +106,9 @@ fun HomeScreen(
     onOpenPlayer: () -> Unit,
     onOpenArtist: (String) -> Unit = {},
     onOpenAccount: () -> Unit = {},
+    activeRoomName: String? = null,
+    activeRoomCount: Int = 0,
+    onOpenRooms: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = LocalGurruTheme.current
@@ -357,6 +361,29 @@ fun HomeScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    IconButton(onClick = onOpenRooms) {
+                        Box {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = if (activeRoomName != null) {
+                                    "Sala activa ($activeRoomCount)"
+                                } else {
+                                    "Salas para escuchar juntos"
+                                },
+                                tint = if (activeRoomName != null) theme.accent else Color.White,
+                                modifier = Modifier.size(25.dp)
+                            )
+                            if (activeRoomName != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF22C55E))
+                                        .align(Alignment.TopEnd)
+                                )
+                            }
+                        }
+                    }
                     IconButton(onClick = { isSearchMode = true }) {
                         Icon(
                             imageVector = Icons.Default.Search,

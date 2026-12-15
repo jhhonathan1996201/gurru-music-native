@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - 'website/**'
       - 'desktop/**'
+      - 'cloudflare-rooms-worker/**'
   workflow_dispatch:
     inputs:
       publish_release:

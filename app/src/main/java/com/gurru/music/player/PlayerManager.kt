@@ -82,6 +82,12 @@ object PlayerManager {
     private var transitionWakeLock: PowerManager.WakeLock? = null
     private var transitionWifiLock: WifiManager.WifiLock? = null
 
+    @Volatile
+    var roomModeActive: Boolean = false
+    var roomTrackEndedListener: ((videoId: String) -> Unit)? = null
+    private var pendingStartPaused: Boolean = false
+    private var pendingStartPositionProvider: (() -> Long)? = null
+
     internal var metadataHintListener: ((MediaMetadata) -> Unit)? = null
     internal var transitionStateListener: (() -> Unit)? = null
 
@@ -133,11 +139,17 @@ object PlayerManager {
                 Player.STATE_READY -> {
                     retryCountForCurrentTrack = 0
                     consecutiveSkipCount = 0
-                    val restorePos = pendingRestorePositionMs
+                    val dynamicPos = pendingStartPositionProvider?.invoke()
+                    pendingStartPositionProvider = null
+                    val restorePos = dynamicPos ?: pendingRestorePositionMs
+                    pendingRestorePositionMs = 0L
                     if (restorePos > 0L) {
-                        pendingRestorePositionMs = 0L
                         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: Long.MAX_VALUE
                         player.seekTo(restorePos.coerceIn(0L, dur))
+                    }
+                    if (pendingStartPaused) {
+                        pendingStartPaused = false
+                        player.pause()
                     }
                     val currentId = _currentTrack.value?.id
                     if (currentId != null && player.currentMediaItem?.mediaId == currentId) {
@@ -346,6 +358,10 @@ object PlayerManager {
         _isTransitioningYoutube.value = false
         releaseTransitionLocks()
         serviceStarted = false
+        roomModeActive = false
+        roomTrackEndedListener = null
+        pendingStartPaused = false
+        pendingStartPositionProvider = null
         metadataHintListener = null
         transitionStateListener = null
         relatedTracksFetcher = null
@@ -694,6 +710,7 @@ object PlayerManager {
     }
 
     private fun ensureYoutubeRadioIfNeeded(track: Track, autoAdvanceWhenReady: Boolean) {
+        if (roomModeActive) return
         val videoId = track.youtubeId?.takeIf { it.isNotBlank() } ?: return
         if (track.origin != TrackOrigin.YOUTUBE) return
         if (!ownsPlayer && relatedTracksFetcher == null) return
@@ -1026,6 +1043,16 @@ object PlayerManager {
     }
 
     private fun onTrackEnded() {
+        if (roomModeActive) {
+            val vid = _currentTrack.value?.youtubeId
+            if (::player.isInitialized) {
+                player.pause()
+            }
+            if (!vid.isNullOrBlank()) {
+                roomTrackEndedListener?.invoke(vid)
+            }
+            return
+        }
         val (nextIdx, isRepeatOne, curIdx) = synchronized(queueLock) {
             Triple(
                 queueManager.nextIndex(autoAdvance = true),
@@ -1074,6 +1101,50 @@ object PlayerManager {
             serviceStarted = true
         } catch (_: Exception) {
         }
+    }
+
+    fun playSyncedYoutubeTrack(
+        track: Track,
+        shouldPlay: Boolean,
+        positionProvider: () -> Long
+    ) {
+        runOnMain {
+            pendingStartPaused = !shouldPlay
+            pendingStartPositionProvider = positionProvider
+            pendingRestorePositionMs = 0L
+            if (::player.isInitialized) {
+                runCatching { player.setPlaybackSpeed(1.0f) }
+            }
+            synchronized(queueLock) {
+                queueManager.setQueue(listOf(track), 0)
+                syncQueueStateLocked()
+            }
+            loadAt(0)
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        runOnMain {
+            if (::player.isInitialized) {
+                runCatching { player.setPlaybackSpeed(speed.coerceIn(0.95f, 1.05f)) }
+            }
+        }
+    }
+
+    fun getLivePositionMs(): Long {
+        return if (::player.isInitialized) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            _positionMs.value
+        }
+    }
+
+    fun clearRoomPlaybackHooks() {
+        roomModeActive = false
+        roomTrackEndedListener = null
+        pendingStartPaused = false
+        pendingStartPositionProvider = null
+        setPlaybackSpeed(1.0f)
     }
 
     private fun Track.toMediaItem(): MediaItem {

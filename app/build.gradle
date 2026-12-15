@@ -34,9 +34,11 @@ android {
         def fbEndpoint = (project.findProperty("gurru.feedback.endpoint") ?: System.getenv("FEEDBACK_ENDPOINT_URL") ?: "https://gurru-music-feedback.workers.dev/api/feedback").toString()
         def fbAppKey = (project.findProperty("gurru.feedback.appKey") ?: System.getenv("FEEDBACK_APP_KEY") ?: "").toString()
         def firebaseWebClientId = (project.findProperty("gurru.firebase.webClientId") ?: System.getenv("FIREBASE_WEB_CLIENT_ID") ?: "").toString()
+        def roomsBaseUrl = (project.findProperty("gurru.rooms.baseUrl") ?: System.getenv("ROOMS_BASE_URL") ?: "https://gurru-music-rooms.gurru-music.workers.dev").toString()
         buildConfigField "String", "FEEDBACK_ENDPOINT_URL", "\"${fbEndpoint.replace('"', '\\"')}\""
         buildConfigField "String", "FEEDBACK_APP_KEY", "\"${fbAppKey.replace('"', '\\"')}\""
         buildConfigField "String", "FIREBASE_WEB_CLIENT_ID", "\"${firebaseWebClientId.replace('"', '\\"')}\""
+        buildConfigField "String", "ROOMS_BASE_URL", "\"${roomsBaseUrl.replace('"', '\\"')}\""
     }
 
     /* Firma release con la llave estable guardada en los secretos de
@@ -124,6 +126,8 @@ dependencies {
     // FASE 3: YouTube online (InnerTube API nativo con cliente VISIONOS)
     // HLS: YouTube a veces devuelve streams HLS; ExoPlayer necesita este módulo extra.
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+    // WebSockets y cliente HTTP para Salas Gurru (Escuchar juntos)
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 
     debugImplementation 'androidx.compose.ui:ui-tooling'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
