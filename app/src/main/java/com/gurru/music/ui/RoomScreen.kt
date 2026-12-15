@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -716,11 +715,13 @@ private fun ColumnScope.ActiveRoomView(
 
             if (cur != null) {
                 val maxDur = maxOf(durationMs, (cur.durationSec * 1000).toLong()).coerceAtLeast(1000L)
-                var sliderPos by remember(positionMs) { mutableFloatStateOf(positionMs.toFloat()) }
+                var sliderPos by remember(cur.videoId, positionMs) {
+                    mutableFloatStateOf(positionMs.coerceIn(0L, maxDur).toFloat())
+                }
                 var dragging by remember { mutableStateOf(false) }
 
                 Slider(
-                    value = if (dragging) sliderPos else positionMs.coerceIn(0L, maxDur).toFloat(),
+                    value = if (dragging) sliderPos.coerceIn(0f, maxDur.toFloat()) else positionMs.coerceIn(0L, maxDur).toFloat(),
                     onValueChange = {
                         if (canControl) {
                             dragging = true
@@ -1027,7 +1028,7 @@ private fun RoomChatTab(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            items(messages, key = { it.id }) { msg ->
+            itemsIndexed(messages, key = { idx, msg -> "chat_${idx}_${msg.id}" }) { _, msg ->
                 if (msg.system) {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
@@ -1190,7 +1191,7 @@ private fun RoomQueueTab(
                         fontSize = 13.sp
                     )
                 }
-                items(searchResults.take(8), key = { "sr_${it.videoId}" }) { item ->
+                itemsIndexed(searchResults.take(8), key = { idx, item -> "sr_${idx}_${item.videoId}" }) { _, item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1245,7 +1246,7 @@ private fun RoomQueueTab(
                         fontSize = 13.sp
                     )
                 }
-                items(snapshot.suggestions, key = { it.id }) { sug ->
+                itemsIndexed(snapshot.suggestions, key = { idx, sug -> "sug_${idx}_${sug.id}" }) { _, sug ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1433,7 +1434,7 @@ private fun RoomMembersTab(
             }
         }
 
-        items(snapshot.members, key = { it.id }) { member ->
+        itemsIndexed(snapshot.members, key = { idx, member -> "mem_${idx}_${member.id}" }) { _, member ->
             MemberRow(
                 member = member,
                 isSelf = member.id == selfMemberId,

@@ -2,6 +2,7 @@ package com.gurru.music.data
 
 import com.gurru.music.BuildConfig
 import com.gurru.music.player.PlayerManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -360,36 +361,41 @@ object RoomRepository {
 
     private fun startDriftLoop(connId: Long) {
         driftLoopJob?.cancel()
-        driftLoopJob = scope.launch {
+        driftLoopJob = scope.launch(Dispatchers.Main) {
             while (isActive && connId == activeConnectionId) {
                 delay(1_250L)
-                val snap = _state.value.snapshot ?: continue
-                val pb = snap.playback
-                if (pb.currentTrack == null) continue
+                try {
+                    val snap = _state.value.snapshot ?: continue
+                    val pb = snap.playback
+                    if (pb.currentTrack == null || PlayerManager.isResolvingTrack.value) continue
 
-                val target = RoomSyncMath.computeTargetPositionMs(
-                    playback = pb,
-                    nowLocalMs = System.currentTimeMillis(),
-                    serverClockOffsetMs = serverClockOffsetMs,
-                    manualOffsetMs = _state.value.manualOffsetMs
-                )
-                val localPos = PlayerManager.getLivePositionMs()
-                val drift = target - localPos
-                _state.value = _state.value.copy(lastDriftMs = drift)
+                    val target = RoomSyncMath.computeTargetPositionMs(
+                        playback = pb,
+                        nowLocalMs = System.currentTimeMillis(),
+                        serverClockOffsetMs = serverClockOffsetMs,
+                        manualOffsetMs = _state.value.manualOffsetMs
+                    )
+                    val localPos = PlayerManager.getLivePositionMs()
+                    val drift = target - localPos
+                    _state.value = _state.value.copy(lastDriftMs = drift)
 
-                when (val action = RoomSyncMath.computeSyncAction(localPos, target, pb.isPlaying)) {
-                    RoomSyncMath.SyncAction.None -> {
-                        PlayerManager.setPlaybackSpeed(1.0f)
-                    }
-                    is RoomSyncMath.SyncAction.AdjustSpeed -> {
-                        PlayerManager.setPlaybackSpeed(action.speed)
-                    }
-                    is RoomSyncMath.SyncAction.HardSeek -> {
-                        PlayerManager.setPlaybackSpeed(1.0f)
-                        if (abs(drift) > 350L) {
-                            PlayerManager.seekTo(action.targetPosMs)
+                    when (val action = RoomSyncMath.computeSyncAction(localPos, target, pb.isPlaying)) {
+                        RoomSyncMath.SyncAction.None -> {
+                            PlayerManager.setPlaybackSpeed(1.0f)
+                        }
+                        is RoomSyncMath.SyncAction.AdjustSpeed -> {
+                            PlayerManager.setPlaybackSpeed(action.speed)
+                        }
+                        is RoomSyncMath.SyncAction.HardSeek -> {
+                            PlayerManager.setPlaybackSpeed(1.0f)
+                            if (abs(drift) > 350L) {
+                                PlayerManager.seekTo(action.targetPosMs)
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
             }
         }
@@ -493,52 +499,54 @@ object RoomRepository {
     }
 
     private fun applyPlaybackFromServer(pb: RoomPlaybackState) {
-        val roomTrack = pb.currentTrack
-        if (roomTrack == null) {
-            lastAppliedVideoId = null
-            lastAppliedVersion = pb.version
-            PlayerManager.setPlaybackSpeed(1.0f)
-            PlayerManager.pause()
-            return
-        }
-
-        val trackChanged = roomTrack.videoId != lastAppliedVideoId
-        val versionChanged = pb.version != lastAppliedVersion
-        lastAppliedVideoId = roomTrack.videoId
-        lastAppliedVersion = pb.version
-
-        if (trackChanged) {
-            PlayerManager.playSyncedYoutubeTrack(
-                track = roomTrack.toTrack(),
-                shouldPlay = pb.isPlaying
-            ) {
-                val latestPb = _state.value.snapshot?.playback ?: pb
-                RoomSyncMath.computeTargetPositionMs(
-                    playback = latestPb,
-                    nowLocalMs = System.currentTimeMillis(),
-                    serverClockOffsetMs = serverClockOffsetMs,
-                    manualOffsetMs = _state.value.manualOffsetMs
-                )
+        scope.launch(Dispatchers.Main) {
+            val roomTrack = pb.currentTrack
+            if (roomTrack == null) {
+                lastAppliedVideoId = null
+                lastAppliedVersion = pb.version
+                PlayerManager.setPlaybackSpeed(1.0f)
+                PlayerManager.pause()
+                return@launch
             }
-            return
-        }
 
-        if (!versionChanged) return
+            val trackChanged = roomTrack.videoId != lastAppliedVideoId
+            val versionChanged = pb.version != lastAppliedVersion
+            lastAppliedVideoId = roomTrack.videoId
+            lastAppliedVersion = pb.version
 
-        val target = RoomSyncMath.computeTargetPositionMs(
-            playback = pb,
-            nowLocalMs = System.currentTimeMillis(),
-            serverClockOffsetMs = serverClockOffsetMs,
-            manualOffsetMs = _state.value.manualOffsetMs
-        )
-        PlayerManager.setPlaybackSpeed(1.0f)
-        if (abs(PlayerManager.getLivePositionMs() - target) > 350L) {
-            PlayerManager.seekTo(target)
-        }
-        if (pb.isPlaying) {
-            PlayerManager.play()
-        } else {
-            PlayerManager.pause()
+            if (trackChanged) {
+                PlayerManager.playSyncedYoutubeTrack(
+                    track = roomTrack.toTrack(),
+                    shouldPlay = pb.isPlaying
+                ) {
+                    val latestPb = _state.value.snapshot?.playback ?: pb
+                    RoomSyncMath.computeTargetPositionMs(
+                        playback = latestPb,
+                        nowLocalMs = System.currentTimeMillis(),
+                        serverClockOffsetMs = serverClockOffsetMs,
+                        manualOffsetMs = _state.value.manualOffsetMs
+                    )
+                }
+                return@launch
+            }
+
+            if (!versionChanged) return@launch
+
+            val target = RoomSyncMath.computeTargetPositionMs(
+                playback = pb,
+                nowLocalMs = System.currentTimeMillis(),
+                serverClockOffsetMs = serverClockOffsetMs,
+                manualOffsetMs = _state.value.manualOffsetMs
+            )
+            PlayerManager.setPlaybackSpeed(1.0f)
+            if (abs(PlayerManager.getLivePositionMs() - target) > 350L) {
+                PlayerManager.seekTo(target)
+            }
+            if (pb.isPlaying) {
+                PlayerManager.play()
+            } else {
+                PlayerManager.pause()
+            }
         }
     }
 

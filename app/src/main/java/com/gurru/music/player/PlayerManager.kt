@@ -1132,8 +1132,8 @@ object PlayerManager {
     }
 
     fun getLivePositionMs(): Long {
-        return if (::player.isInitialized) {
-            player.currentPosition.coerceAtLeast(0L)
+        return if (::player.isInitialized && Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(_positionMs.value)
         } else {
             _positionMs.value
         }
