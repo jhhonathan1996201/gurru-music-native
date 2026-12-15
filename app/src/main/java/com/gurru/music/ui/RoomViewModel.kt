@@ -82,7 +82,7 @@ class RoomViewModel(application: Application) : AndroidViewModel(application) {
 
     fun joinRoom(code: String, nickname: String, pin: String?) {
         setNickname(nickname)
-        RoomRepository.joinRoom(code = code, nickname = nickname, pin = pin)
+        RoomRepository.joinRoom(rawCode = code, nickname = nickname, pin = pin)
     }
 
     fun currentYoutubeTrackOrNull(): RoomTrack? {
