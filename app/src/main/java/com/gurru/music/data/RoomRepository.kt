@@ -395,7 +395,8 @@ object RoomRepository {
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    CrashReporter.recordNonFatal(e, "room_drift_loop")
                 }
             }
         }

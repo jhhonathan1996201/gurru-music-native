@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ContentValues
 import android.provider.MediaStore
 import com.gurru.music.data.AuthRepository
+import com.gurru.music.data.CrashReporter
 import com.gurru.music.data.DownloadRepository
 import com.gurru.music.data.FavoritesRepository
 import com.gurru.music.data.FeedbackRepository
@@ -27,6 +28,7 @@ class GurruApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLog()
+        CrashReporter.init(this)
         PlaybackStateStore.init(this)
         PlayerManager.init(this)
         YoutubeRepository.init(this)           // Fase 3: YouTube online

@@ -59,6 +59,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.gurru.music.data.AppUpdateRepository
 import com.gurru.music.data.BackupSummary
+import com.gurru.music.data.CrashReporter
 import com.gurru.music.data.YoutubeRepository
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.AppUpdateDialog
@@ -173,6 +174,10 @@ fun GurruApp(
 
     LaunchedEffect(Unit) {
         appUpdateViewModel.checkAutomaticallyIfNeeded(forceOnLaunch = true)
+    }
+
+    LaunchedEffect(currentUser) {
+        CrashReporter.setUserId(currentUser?.uid)
     }
 
     DisposableEffect(lifecycleOwner) {
