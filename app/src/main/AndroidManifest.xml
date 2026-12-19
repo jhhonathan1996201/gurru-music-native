@@ -23,11 +23,20 @@
     <!-- Actualizaciones dentro de la app: permite lanzar el instalador de Android para el APK descargado. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Compatibilidad universal con teléfonos y Google TV / Android TV. -->
+    <uses-feature
+        android:name="android.software.leanback"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+
     <application
         android:name=".GurruApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
+        android:banner="@drawable/tv_banner"
         android:label="Gurru Music Nativa"
         android:theme="@style/Theme.GurruMusic"
         android:supportsRtl="true">
@@ -39,6 +48,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- Permite compartir playlists desde YouTube / YouTube Music directo a Gurru Music -->
             <intent-filter>

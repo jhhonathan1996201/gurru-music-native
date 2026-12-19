@@ -129,6 +129,8 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
     // WebSockets y cliente HTTP para Salas Gurru (Escuchar juntos)
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    // Códigos QR en memoria para Salas Gurru en Google TV
+    implementation 'com.google.zxing:core:3.5.3'
 
     debugImplementation 'androidx.compose.ui:ui-tooling'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'

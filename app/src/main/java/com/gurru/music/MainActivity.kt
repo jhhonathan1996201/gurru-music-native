@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -60,7 +61,9 @@ import androidx.navigation.navArgument
 import com.gurru.music.data.AppUpdateRepository
 import com.gurru.music.data.BackupSummary
 import com.gurru.music.data.CrashReporter
+import com.gurru.music.data.RoomRepository
 import com.gurru.music.data.YoutubeRepository
+import com.gurru.music.player.PlayerManager
 import com.gurru.music.player.PlayerViewModel
 import com.gurru.music.ui.AppUpdateDialog
 import com.gurru.music.ui.AppUpdateViewModel
@@ -86,6 +89,8 @@ import com.gurru.music.ui.theme.GurruBackground
 import com.gurru.music.ui.theme.GurruDialogBackground
 import com.gurru.music.ui.theme.LocalGurruTheme
 import com.gurru.music.ui.theme.gurruScreenBrush
+import com.gurru.music.ui.tv.GurruTvApp
+import com.gurru.music.ui.tv.isGoogleTv
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -134,6 +139,60 @@ class MainActivity : ComponentActivity() {
             sharedPlaylistUrl.value = sharedText
         }
     }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val roomUi = RoomRepository.state.value
+            val snap = roomUi.snapshot
+            val inRoom = snap != null
+            val canCtrlRoom = snap?.canControl(roomUi.selfMemberId) == true
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (inRoom) {
+                        if (canCtrlRoom) {
+                            if (snap?.playback?.isPlaying == true) RoomRepository.sendPause()
+                            else RoomRepository.sendPlay()
+                        }
+                    } else {
+                        PlayerManager.togglePlay()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (inRoom) {
+                        if (canCtrlRoom) RoomRepository.sendPlay()
+                    } else {
+                        PlayerManager.play()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    if (inRoom) {
+                        if (canCtrlRoom) RoomRepository.sendPause()
+                    } else {
+                        PlayerManager.pause()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    if (inRoom) {
+                        if (canCtrlRoom) RoomRepository.sendNext()
+                    } else {
+                        PlayerManager.next()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    if (!inRoom) {
+                        PlayerManager.prev()
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
 }
 
 @Composable
@@ -152,6 +211,7 @@ fun GurruApp(
 
     val currentTheme by settingsViewModel.theme.collectAsState()
     val context = LocalContext.current
+    val isTv = remember(context) { context.isGoogleTv() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -193,8 +253,8 @@ fun GurruApp(
     }
 
     var handledInitialAuthPrompt by remember { mutableStateOf(false) }
-    LaunchedEffect(onboardingDismissed, currentUser) {
-        if (!handledInitialAuthPrompt && onboardingDismissed != null) {
+    LaunchedEffect(onboardingDismissed, currentUser, isTv) {
+        if (!isTv && !handledInitialAuthPrompt && onboardingDismissed != null) {
             handledInitialAuthPrompt = true
             if (onboardingDismissed == false && currentUser == null) {
                 navController.navigate("auth") {
@@ -230,6 +290,16 @@ fun GurruApp(
                 .fillMaxSize()
                 .background(gurruScreenBrush())
         ) {
+            if (isTv) {
+                GurruTvApp(
+                    playerViewModel = playerViewModel,
+                    youtubeViewModel = youtubeViewModel,
+                    settingsViewModel = settingsViewModel,
+                    roomViewModel = roomViewModel,
+                    authViewModel = authViewModel,
+                    appUpdateViewModel = appUpdateViewModel
+                )
+            } else {
             Column(modifier = Modifier.fillMaxSize()) {
                 NavHost(
                     navController    = navController,
@@ -429,6 +499,7 @@ fun GurruApp(
                         }
                     )
                 }
+            }
             }
 
             pendingCloudRestore?.let { (_, summary) ->
