@@ -1,5 +1,6 @@
 package com.gurru.music.ui.tv
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -84,6 +88,16 @@ fun GurruTvApp(
 
     var activeSection by remember { mutableStateOf(TvSection.HOME) }
     var showFullPlayer by remember { mutableStateOf(false) }
+    val homeRailFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { homeRailFocus.requestFocus() }
+    }
+
+    BackHandler(enabled = !showFullPlayer && activeSection != TvSection.HOME) {
+        activeSection = TvSection.HOME
+        runCatching { homeRailFocus.requestFocus() }
+    }
 
     if (showFullPlayer && currentTrack != null) {
         TvPlayerScreen(
@@ -142,7 +156,11 @@ fun GurruTvApp(
                     focusAccent = if (selected) Color.White else theme.accent,
                     unfocusedBorderColor = Color.Transparent,
                     focusedScale = 1.04f,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = if (section == TvSection.HOME) {
+                        Modifier.fillMaxWidth().focusRequester(homeRailFocus)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
                 ) {
                     Row(
                         modifier = Modifier

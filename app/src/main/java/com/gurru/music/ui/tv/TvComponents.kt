@@ -13,7 +13,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
@@ -38,11 +37,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -74,15 +68,15 @@ fun TvFocusableSurface(
         animationSpec = tween(durationMillis = 140),
         label = "tv_focus_scale"
     )
-    val borderWidth = if (isFocused) 2.5.dp else if (selected) 1.5.dp else 1.dp
+    val borderWidth = if (isFocused) 3.dp else if (selected) 1.5.dp else 1.dp
     val borderColor = when {
-        isFocused && enabled -> focusAccent
-        selected -> focusAccent.copy(alpha = 0.65f)
+        isFocused && enabled -> Color.White
+        selected -> focusAccent.copy(alpha = 0.75f)
         else -> unfocusedBorderColor
     }
     val bg = when {
         isFocused && enabled -> focusedBackgroundColor
-        selected -> focusAccent.copy(alpha = 0.18f)
+        selected -> focusAccent.copy(alpha = 0.2f)
         else -> backgroundColor
     }
 
@@ -92,10 +86,10 @@ fun TvFocusableSurface(
             .then(
                 if (isFocused && enabled) {
                     Modifier.shadow(
-                        elevation = 16.dp,
+                        elevation = 18.dp,
                         shape = shape,
-                        ambientColor = focusAccent.copy(alpha = 0.55f),
-                        spotColor = focusAccent.copy(alpha = 0.55f)
+                        ambientColor = focusAccent.copy(alpha = 0.7f),
+                        spotColor = focusAccent.copy(alpha = 0.7f)
                     )
                 } else {
                     Modifier
@@ -104,17 +98,6 @@ fun TvFocusableSurface(
             .clip(shape)
             .background(bg)
             .border(borderWidth, borderColor, shape)
-            .focusable(enabled = enabled, interactionSource = interactionSource)
-            .onPreviewKeyEvent { event ->
-                if (enabled && event.type == KeyEventType.KeyUp &&
-                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
-            }
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,

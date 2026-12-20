@@ -1,5 +1,7 @@
 package com.gurru.music.ui.tv
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -205,11 +207,34 @@ fun TvHomeScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
             if (recentRow.isEmpty()) {
-                Text(
-                    text = "Busca canciones en la pestaña Buscar para empezar.",
-                    color = theme.soft.copy(alpha = 0.7f),
-                    fontSize = 14.sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Busca canciones en la pestaña Buscar o recarga el inicio.",
+                        color = theme.soft.copy(alpha = 0.7f),
+                        fontSize = 14.sp
+                    )
+                    TvFocusableSurface(
+                        onClick = {
+                            youtubeViewModel.loadHomeFeed(force = true)
+                            youtubeViewModel.refreshRecommendations(force = true)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        backgroundColor = Color(0x1CFFFFFF),
+                        focusAccent = theme.accent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Recargar", tint = theme.accent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Recargar", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             } else {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -578,7 +603,14 @@ fun TvLibraryScreen(
     val tracks by playerViewModel.tracks.collectAsState()
     val localFavIds by playerViewModel.localFavoriteIds.collectAsState()
     val scanning by playerViewModel.scanning.collectAsState()
+    val hasPermission by playerViewModel.hasPermission.collectAsState()
     var filter by remember { mutableIntStateOf(0) } // 0=Todas, 1=Hi-Res/FLAC, 2=Favoritas
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        playerViewModel.onPermissionResult(granted)
+    }
 
     val filtered: List<Track> = remember(tracks, localFavIds, filter) {
         when (filter) {
@@ -692,7 +724,38 @@ fun TvLibraryScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        if (filtered.isEmpty()) {
+        if (!hasPermission) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0x16FFFFFF))
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Necesitamos permiso para leer la música guardada en tu TV o USB.",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                TvFocusableSurface(
+                    onClick = { permissionLauncher.launch(playerViewModel.requiredPermission()) },
+                    shape = RoundedCornerShape(14.dp),
+                    backgroundColor = theme.accent,
+                    focusedBackgroundColor = theme.accent,
+                    focusAccent = Color.White
+                ) {
+                    Text(
+                        text = "Conceder permiso de almacenamiento",
+                        color = Color(0xFF04163C),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.5.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        } else if (filtered.isEmpty()) {
             Text(
                 text = "No se encontraron canciones locales en esta categoría.",
                 color = theme.soft.copy(alpha = 0.7f),

@@ -11,7 +11,8 @@ fun Context.isGoogleTv(): Boolean {
     val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     val hasLeanback = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    return isTvMode || hasLeanback
+    val noTouchscreen = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    return isTvMode || hasLeanback || noTouchscreen
 }
 
 object TvHelpers {
